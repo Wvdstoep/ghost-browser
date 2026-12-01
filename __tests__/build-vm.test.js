@@ -122,6 +122,14 @@ describe('build-vm.sh', () => {
     const fn = vm.slice(vm.indexOf('build_mode() {'), vm.indexOf('\n}\n', vm.indexOf('build_mode() {')) + 3);
     expect(execFileSync('bash', ['-c', `${fn}\nbuild_mode`], { encoding: 'utf8' }).trim()).toBe('vm');
   });
+  /* 2026-11-21, pipeline 2921: Google's Android repository answered 404 to the rented VM's address (2.31.109.142) and
+     200 to this server; the Ghost Browser console could not resolve the Android Gradle plugin. */
+  it('a VM that cannot fetch what builds need is deleted and another rented (a new address), three tries', () => {
+    expect(vm).toMatch(/REACH_URLS=\$\{BUILD_VM_REACH_URLS:-"https:\/\/dl\.google\.com\/dl\/android\/maven2\/[^"]*registry-1\.docker\.io\/v2\/"\}/);
+    expect(vm).toMatch(/if alive; then\n\s+local blocked; blocked=\$\(reaches\)\n\s+if \[ -n "\$blocked" \]; then[\s\S]{0,400}down_locked; return 2/);
+    expect(vm).toMatch(/rc=1; for try in 1 2 3; do up; rc=\$\?; \[ "\$rc" -eq 2 \] \|\| break; done/);
+    expect(vm).toMatch(/case \\"\\\$c\\" in 200\|401\) ;;/);   // the registry answers 401 without a login: reachable
+  });
   it('the server watchdog sweeps every 15 minutes and reports a VM left running', () => {
     expect(watch).toMatch(/build-vm\.sh sweep/);
     expect(watch).toMatch(/report build-vm warn "A rented build VM is still running"/);

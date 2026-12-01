@@ -13,7 +13,14 @@
  * device. The reply says so (header X-GB-Revived), because what was typed but not saved is gone.
  */
 
-function makeReviver({ pool, log = console, timeoutMs = 45000 }) {
+/*
+ * A REOPEN NEVER MOVES A SESSION (2026-11-22). A session opened on the cluster (device "cluster") came back
+ * without its stayOnCluster mark, and its next navigate to facebook.com went to the owner's phone as if it
+ * had been opened "auto". It comes back where it was: on the cluster for good, on the same device, or "auto"
+ * only when it was opened "auto". A device that is not online now is a refusal, never somewhere else.
+ * `deviceOnline(ring)`: is that device reachable now (server.js passes the device hub's list).
+ */
+function makeReviver({ pool, log = console, timeoutMs = 45000, deviceOnline = null }) {
   return async function revive(req, res, next) {
     const id = req.params && req.params.id;
     if (!id || pool.sessions.has(id)) return next();
@@ -24,9 +31,20 @@ function makeReviver({ pool, log = console, timeoutMs = 45000 }) {
     if (req.method === 'DELETE' && /^\/v1\/sessions\/[^/]+\/?$/.test(req.originalUrl.split('?')[0])) {
       return res.json({ closed: true, sessionId: id, note: 'it had already closed after inactivity' });
     }
+    if (rest.ring && typeof deviceOnline === 'function') {
+      let up = false;
+      try { up = !!deviceOnline(rest.ring); } catch { up = false; }
+      if (!up) {
+        pool.putResting(id, rest);   // the device may come back: keep it for another try
+        log.warn?.(`[pool] ${id} not reopened: ${rest.ring.name} is offline`);
+        return res.status(409).json({ error: `this session closed after inactivity and ran on ${rest.ring.name}, which is offline now; it was not reopened anywhere else.`,
+          hint: `Open the Ghost Browser app on ${rest.ring.name} (it may stay locked), then call again. Or open a new session with browser_open and the device you want.` });
+      }
+    }
     try {
       await pool.createSession({ owner, maxConcurrent: req.client.maxConcurrent, reserved: !!req.client.console, profile: rest.profile, id });
       const s = pool.get(id);
+      if (rest.stayOnCluster) s.stayOnCluster = true;
       if (rest.ring) s.ring = { ...rest.ring, elements: [] };
       else if (/^https?:\/\//i.test(rest.url || '') && s.page) {
         await s.page.goto(rest.url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});

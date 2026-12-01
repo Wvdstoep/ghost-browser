@@ -57,6 +57,8 @@ RUN set -eux;     arch="$(dpkg --print-architecture)";     case "$arch" in amd64
 # asset. This is what lets GhostBrowser film itself: a live tour of the console becomes an MP4 clip
 # that goes straight into an edit. apt here, not a static binary — ffmpeg pulls a web of codecs.
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+# tini: PID 1 that reaps orphaned Chromium helpers (see ENTRYPOINT below).
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
 # The Modal client, for the GPU nodes the hub starts by itself (nodes.js). Its own venv: the
 # image's python is Ubuntu's and refuses pip installs into the system.
 RUN apt-get update && apt-get install -y --no-install-recommends python3-venv && rm -rf /var/lib/apt/lists/* \
@@ -102,4 +104,8 @@ EXPOSE 3000
 # The display is started by entrypoint.sh rather than `xvfb-run`: that wrapper failed once here with
 # nothing listening and no output at all, which is unfixable without guessing. Eight explicit lines
 # print what happened.
+# tini as PID 1 (2026-11-28): Chromium's helpers that outlive their parent are re-parented to PID 1; with the
+# entrypoint exec'ing node as PID 1 nobody reaped them (about 1 000 <defunct> chrome processes on one pod).
+# tini reaps them and forwards SIGTERM, so node still closes its browser sessions on shutdown.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/bin/entrypoint.sh"]

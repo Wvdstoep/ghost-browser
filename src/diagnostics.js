@@ -98,10 +98,27 @@ function senseResponse(page, r, status) {
  * Entries carry "HH:MM:SS". Compared as seconds within the window, so a span is only wrong across
  * midnight, where the worst outcome is not recording a wall for one night.
  */
+/*
+ * WHICH ADDRESS A NAVIGATION IS, for telling a loop from a walk (2026-11-21). The query used to be dropped whole,
+ * because a challenge loop changes a token on every bounce. But then every Google search is the same address:
+ * paging through "kapper Hilversum" and searching "autobedrijf" three times in 20 s recorded google.com as walled
+ * ("redirect-looped", 41 hits, never cleared), and every job naming a google.com address was refused. So the query
+ * stays, minus what changes by itself: challenge tokens, tracking and session values. A real loop still repeats
+ * itself; distinct searches stay distinct.
+ */
+const VOLATILE = /^(__cf|cf_|_|sei$|ved$|ei$|sxsrf$|sca_esv$|gs_|ts$|t$|rnd$|cb$|nonce|token|state$|utm_|fbclid$|gclid$)/i;
+function navKey(u) {
+  try {
+    const x = new URL(String(u));
+    const keep = [...x.searchParams.entries()].filter(([k]) => !VOLATILE.test(k)).sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1]));
+    return x.origin + x.pathname + (keep.length ? '?' + keep.map(([k, v]) => `${k}=${v}`).join('&') : '');
+  } catch { return String(u || '').split('#')[0]; }
+}
+
 function tightRepeat(navigations, url, withinSecs) {
   const secs = [];
   for (const n of navigations.slice(-20)) {
-    if (String(n.url || '').split('?')[0] !== url) continue;
+    if (navKey(n.url) !== url) continue;
     const m = /^(\d\d):(\d\d):(\d\d)$/.exec(String(n.at || ''));
     if (m) secs.push((+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]));
   }
@@ -171,7 +188,7 @@ function attach(page, session, log = console) {
  */
 function loopOf(navigations = []) {
   if (navigations.length < 6) return null;
-  const recent = navigations.slice(-20).map((n) => String(n.url).split('?')[0]);
+  const recent = navigations.slice(-20).map((n) => navKey(n.url));
   const counts = {};
   for (const u of recent) counts[u] = (counts[u] || 0) + 1;
   const [worst, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
@@ -293,4 +310,4 @@ function platformFaultOf(loadError) {
   return null;
 }
 
-module.exports = { attach, summarise, dump, clear, loopOf, tightRepeat, smokeVerdict, platformFaultOf, challengeOf, MAX };
+module.exports = { attach, summarise, dump, clear, loopOf, tightRepeat, navKey, smokeVerdict, platformFaultOf, challengeOf, MAX };

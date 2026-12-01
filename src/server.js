@@ -468,7 +468,9 @@ app.delete('/v1/tokens/:id', authed, ownerOnly, (req, res) => {
 
 app.use('/v1/sessions', authed);
 // An idle-closed session reopens on its next call, same id, same profile and page (sessionRevive.js).
-app.use('/v1/sessions/:id', require('./sessionRevive').makeReviver({ pool, log }));
+// A device session comes back only on its own device, and only while that device is online (deviceHub is set up below; read at call time).
+app.use('/v1/sessions/:id', require('./sessionRevive').makeReviver({ pool, log,
+  deviceOnline: (ring) => deviceHub.deviceList().some((d) => d.deviceId === ring.deviceId && d.online) }));
 
 // ── Sessions ────────────────────────────────────────────────────────────────────────────
 /*
@@ -943,9 +945,7 @@ app.get('/v1/sessions/:id/product', async (req, res) => {
  * page itself for blob: and data: — and kept on the file shelf, where browser_upload_file and a
  * shop's import_image pick it up by id.
  */
-const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-const sniffImage = (b) => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg'
-  : b.slice(0, 3).toString() === 'GIF' ? 'image/gif' : b.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : '');
+const { keepFile } = require('./keepFile');   // pictures up to 10 MB, and videos (mp4/webm/mov) up to 64 MB
 /* The pictures worth naming, biggest first, numbered — the same order every call, so a number from
    browser_images still names the same picture when it is saved. Icons and tracking pixels are left out. */
 function pageImages(page) {
@@ -1012,11 +1012,11 @@ app.post('/v1/sessions/:id/save-image', async (req, res) => {
       bytes = Buffer.from(got.data || '', 'base64'); mime = String(got.type || '').toLowerCase();
     } else return res.status(400).json({ error: 'src must be an http(s), blob: or data: address' });
     if (!bytes || !bytes.length) return res.status(502).json({ error: 'the picture came back empty' });
-    if (bytes.length > IMAGE_MAX_BYTES) return res.status(413).json({ error: 'that picture is over 10 MB' });
-    if (!/^image\//.test(mime)) mime = sniffImage(bytes) || mime;   // a CDN that labels a picture octet-stream
-    if (!/^image\//.test(mime)) return res.status(415).json({ error: `that is not a picture (${mime || 'unknown type'})` });
+    const kept0 = keepFile(bytes, mime);
+    if (kept0.error) return res.status(kept0.status).json({ error: kept0.error });
+    mime = kept0.mime;
     const name = String(req.body?.name || '').replace(/[^\w .-]+/g, '_').slice(0, 80) || null;
-    const fileId = fileAssets.put({ kind: 'image', mime, name, source: 'browser', bytes });
+    const fileId = fileAssets.put({ kind: kept0.kind, mime, name, source: 'browser', bytes });
     if (!fileId) return res.status(500).json({ error: 'the picture could not be stored' });
     const kept = fileAssets.get(fileId);
     res.json({ fileId, mime, bytes: bytes.length, width: kept?.width || null, height: kept?.height || null, from: /^https?:/i.test(src) ? src.slice(0, 600) : src.slice(0, 5) });
@@ -1848,10 +1848,28 @@ app.post('/v1/platforms/:key/note', authed, (req, res) => {
  */
 
 // ── Red Team Reconnaissance & Security Audit Surface ─────────────────────────────────
+/*
+ * THE SCOPE (recon/scope.js): a key — a connector's token, a script's, an organ's, the phone app's
+ * device login — scans only the account's own apps and domains the owner declared. The owner signed
+ * in to the console declares them and scans without the guard. Reading the scope is open to any key;
+ * widening it is not, or the guard would be one call away from gone.
+ */
+const reconScope = require('./recon/scope');
+app.get('/v1/recon/scope', authed, (_req, res) => res.json(reconScope.list()));
+app.post('/v1/recon/scope', authed, (req, res) => {
+  if (!req.client || !req.client.console) return res.status(403).json({ error: 'only the signed-in owner can change the recon scope, from the console' });
+  try { res.json({ declared: reconScope.add((req.body || {}).domain, { note: (req.body || {}).note, by: req.client.owner }) }); } catch (e) { fail(res, e); }
+});
+app.delete('/v1/recon/scope', authed, (req, res) => {
+  if (!req.client || !req.client.console) return res.status(403).json({ error: 'only the signed-in owner can change the recon scope, from the console' });
+  res.json({ declared: reconScope.remove((req.body && req.body.domain) || req.query.domain) });
+});
+
 app.post('/v1/recon/scan', authed, async (req, res) => {
   try {
     const target = req.body?.target || req.query?.target;
     if (!target) return res.status(400).json({ error: 'Target domain or URL is required.' });
+    reconScope.assertInScope(target, { console: !!req.client.console });
     const result = await recon.auditTarget(target);
     // Automatically ingest findings into the persistent Living App Map
     if (recon.ingestAuditData) {
@@ -1933,6 +1951,7 @@ app.post('/v1/recon/session-probe', authed, async (req, res) => {
     if (!loginUrl || !passwordChangeUrl || !protectedUrl) {
       return res.status(400).json({ error: 'loginUrl, passwordChangeUrl, and protectedUrl are required.' });
     }
+    reconScope.assertInScope([loginUrl, passwordChangeUrl, protectedUrl], { console: !!req.client.console });
     const result = await recon.testHttpSessionInvalidation({
       loginUrl,
       loginPayload,
@@ -1945,6 +1964,22 @@ app.post('/v1/recon/session-probe', authed, async (req, res) => {
     fail(res, err);
   }
 });
+
+/*
+ * COMPLIANCE-APK (compliance.js): the owner's passive compliance scanner, as five tools of this browser
+ * (mcp.js lists them only when connected). Connecting takes the app's token, so only the owner signed in
+ * to the console may connect or disconnect; the tools themselves work for any key, like the browser tools.
+ */
+const compliance = require('./compliance').makeCompliance({ connectors, pool, assertPublicUrl, log });
+const consoleOnly = (req, res) => (req.client && req.client.console) ? false : (res.status(403).json({ error: 'only the signed-in owner can connect Compliance-APK, from the console' }), true);
+app.get('/v1/compliance/status', authed, (_req, res) => res.json(compliance.status()));
+app.post('/v1/compliance/connect', authed, async (req, res) => { if (consoleOnly(req, res)) return; try { res.json(await compliance.connect(req.body || {})); } catch (e) { fail(res, e); } });
+app.delete('/v1/compliance/connect', authed, (req, res) => { if (consoleOnly(req, res)) return; res.json(compliance.disconnect()); });
+app.post('/v1/compliance/scan', authed, async (req, res) => { try { res.json(await compliance.scanSite(req.body || {})); } catch (e) { fail(res, e); } });
+app.post('/v1/compliance/browser-scan', authed, async (req, res) => { try { res.json(await compliance.browserScan(req.body || {}, req.client)); } catch (e) { fail(res, e); } });
+app.get('/v1/compliance/companies', authed, async (req, res) => { try { res.json(await compliance.listCompanies(req.query || {})); } catch (e) { fail(res, e); } });
+app.get('/v1/compliance/companies/:idOrDomain', authed, async (req, res) => { try { res.json(await compliance.getCompany(req.params.idOrDomain)); } catch (e) { fail(res, e); } });
+app.patch('/v1/compliance/companies/:id', authed, async (req, res) => { try { res.json(await compliance.updateCompany({ ...(req.body || {}), id: req.params.id })); } catch (e) { fail(res, e); } });
 
 app.get('/v1/connectors', authed, (_req, res) => res.json({ connectors: connectors.list() }));
 app.post('/v1/connectors', authed, (req, res) => {
@@ -5365,6 +5400,8 @@ function makeRunRecon() {
     if (!/^https?:\/\//i.test(value)) throw new Error('Security recon needs an HTTP(S) target');
     const parsed = new URL(value);
     if (parsed.username || parsed.password) throw new Error('Security recon target cannot contain credentials');
+    /* An automation runs unattended and may have been written by a key: always in scope (recon/scope.js). */
+    require('./recon/scope').assertInScope(parsed.origin);
     if (scan === 'prompt') {
       if (!settingsStore.read().llmModel) throw new Error('Configure an AI model before running a recon starter prompt');
       const goal = String(prompt || '').replaceAll('https://target-domain.com', parsed.origin).trim();
@@ -6818,7 +6855,8 @@ ${g}` : g;
       log.info(`[assistant] walk ${job.id} in ${s.profile || 'default'}: ${g.slice(0, 100)}`);
       return { jobId: job.id, profile: s.profile || null, status: 'running' };
     },
-    recon: {
+    /* Every call is held to the recon scope (recon/scope.js guardRecon): any key can start the operator. */
+    recon: require('./recon/scope').guardRecon({
       ...recon,
       auditTarget: (target) => recon.auditTarget(target),
       probeTarget: (target) => recon.runRedteamAudit(target),
@@ -6854,7 +6892,7 @@ ${g}` : g;
         const s = await sessionFor(profiles.safeName(profile || 'facebook'));
         return recon.auditStorageHygiene(s.page);
       }
-    },
+    }),
   };
 }
 /** One job: fresh from a goal, or resumed from the journal a restart left behind (restore = the record). */
@@ -7187,6 +7225,41 @@ app.get('/v1/watchers/:id/health', authed, (req, res) => {
 });
 // Ground truth for one thread, as the watcher's OWN session sees it (same owner, same login): every
 // comment article on that comment's page. For checking "it says waiting but I answered" without guessing.
+/*
+ * A BUSINESS SEARCH, CALLED DIRECTLY (2026-11-21). maps_search was only reachable inside an AI job: LeadFlow started a
+ * walk, the model was meant to call the tool, and when the model could not answer (Ollama 402, out of credit) the
+ * search "completed" with 0 leads. The routine itself needs no model: Google's Places list, each place's Maps card,
+ * the category and town checked. So it is a call of its own, for LeadFlow and for Claude over MCP (maps_search).
+ * In its own short-lived session (the google profile, else a fresh one), closed afterwards, kept alive while it runs.
+ */
+const MAPS_LANG = { NL: 'nl', BE: 'nl', PL: 'pl', DE: 'de', AT: 'de', FR: 'fr', ES: 'es', IT: 'it', GB: 'en', US: 'en', IE: 'en' };
+app.post('/v1/maps/search', authed, async (req, res) => {
+  const b = req.body || {};
+  const { searchPlaces, inputs } = require('./sites/maps');
+  const country = /^[a-z]{2}$/i.test(String(b.country || '')) ? String(b.country).toUpperCase() : '';
+  const args = { business: b.business, city: b.city, country, language: b.language || MAPS_LANG[country] || 'en',
+    categoryTerms: Array.isArray(b.categoryTerms) && b.categoryTerms.length ? b.categoryTerms : undefined, limit: Math.min(25, Number(b.limit) || 10) };
+  try { inputs(args); } catch (e) { return res.status(400).json({ error: e.message }); }
+  try { if (sites.needsDevice('google')) return res.status(409).json({ error: 'Google refuses this browser\'s address right now (a challenge was recorded); try again later.', needsDevice: true }); } catch { /* the routine reports a block itself */ }
+  const owner = req.client.owner; const maxConcurrent = req.client.maxConcurrent || 2;
+  let sessionId = null; let keep = null;
+  try {
+    let o;
+    try { o = await pool.createSession({ owner, maxConcurrent, profile: sites.profileNameFor('google') }); }
+    catch (e) { o = await pool.createSession({ owner, maxConcurrent }); }
+    sessionId = o.sessionId;
+    const s = pool.get(sessionId);
+    keep = setInterval(() => { try { s.lastUsed = Date.now(); } catch { /* gone */ } }, 15000);   // busy, not idle: never reaped mid-search
+    const r = await searchPlaces(s.page, args, { store: agent.cardStore });
+    log.info(`[maps] ${args.business} in ${args.city}${country ? ', ' + country : ''}: ${r.kind}, ${r.leads.length} place(s), ${(r.rejected || []).length} rejected`);
+    res.json({ kind: r.kind, complete: !!r.complete, count: r.leads.length, leads: r.leads, rejected: r.rejected || [], reason: r.reason || null, input: r.input });
+  } catch (e) { fail(res, e); }
+  finally {
+    if (keep) clearInterval(keep);
+    if (sessionId) { try { await pool.close(sessionId, 'maps search finished'); } catch { /* already gone */ } }
+  }
+});
+
 app.post('/v1/watchers/:id/probe', authed, async (req, res) => {
   const feed = require('./watcherFeed'); const pw = require('./postWatch');
   const url = String((req.body || {}).url || '').trim();
@@ -7366,7 +7439,10 @@ function urlsInGoal(goal) {
  * with opposite requirements (the same Google login runs search, used signed out on purpose, and
  * Search Console, which says nothing at all signed out).
  */
-async function ringGate({ goal, owner }) {
+async function ringGate({ goal, owner, owners }) {
+  /* WHOSE DEVICES. A connected tool's job runs under its own key (LeadFlow: gb_42c3f), while the phone is the owner's:
+     looking only under the key's name said "connect the device that holds this login" with that phone online. */
+  const who = (Array.isArray(owners) && owners.length ? owners : [owner]).filter(Boolean);
   let surfaces = [];
   try {
     const seen = new Set();
@@ -7385,7 +7461,7 @@ async function ringGate({ goal, owner }) {
     if (!blocked) continue;
     const prof = sites.profileNameFor ? (f.profile || f.key) : (f.profile || f.key);
     let dev = null;
-    try { dev = deviceHub.capableDevice(owner, { realIp: true, profile: prof }); } catch (e) { dev = null; }
+    for (const o of who) { if (dev) break; try { dev = deviceHub.capableDevice(o, { realIp: true, profile: prof }); } catch (e) { dev = null; } }
     const why = reason === 'signed-out'
       ? `${f.label} needs a signed-in session and the "${prof}" profile here is signed out`
         + (dev ? `. ${dev.name} holds that login — run it there, or sign in on this profile.`
@@ -7734,7 +7810,7 @@ app.post('/v1/agent/jobs', authed, async (req, res) => {
    * evidence about the property rather than about the browser.
    */
   try {
-    const gate = await ringGate({ goal, owner: req.client.owner });
+    const gate = await ringGate({ goal, owner: req.client.owner, owners: ringOwners(req) });
     if (gate.blocked) {
       log.warn(`[ring] refusing a cluster job for ${gate.surface}: ${gate.why}`);
       return res.status(409).json({ error: gate.why, needsDevice: true, surface: gate.surface, reason: gate.reason, device: gate.device });

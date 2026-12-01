@@ -16,7 +16,12 @@ function syncRegistryCredentials(source, target, prefix, run) {
       names.add(ref.name);
     } catch { throw new Error('registry credential synchronization failed; no credential data logged'); }
   }
-  if (names.size !== existing.length) run([...prefix, '-n', target.metadata.namespace, 'patch', 'deployment/' + target.metadata.name, '--type=merge', '-p', JSON.stringify({spec:{template:{spec:{imagePullSecrets:[...names].map(name=>({name}))}}}})]);
+  if (names.size !== existing.length) {
+    const list = [...names].map(name => ({ name }));
+    run([...prefix, '-n', target.metadata.namespace, 'patch', 'deployment/' + target.metadata.name, '--type=merge', '-p', JSON.stringify({spec:{template:{spec:{imagePullSecrets:list}}}})]);
+    // the pull pod is built from this object in the same pass: it must carry the secret just added
+    target.spec.template.spec.imagePullSecrets = list;
+  }
 }
 
 /*
@@ -76,7 +81,7 @@ function syncAll(image, run, log = console.log, importImage = null, { state = nu
           }
           try { importImage(image, prefix, { dep, container, run, log }); if (state) delete state[key]; }
           catch (e) {
-            if (state) { const fails = was && was.image === image ? was.fails + 1 : 1; state[key] = { image, fails, retryAt: now + backoffMs(fails), why: String(e.message || e).slice(0, 200) }; }
+            if (state) { const fails = was && was.image === image ? was.fails + 1 : 1; state[key] = { image, fails, retryAt: now + backoffMs(fails), why: String(e.message || e).slice(0, 320) }; }
             throw e;
           }
           run([...args, 'patch', name, '--type=strategic', '-p', JSON.stringify({spec:{template:{spec:{containers:[{name:container.name,image,imagePullPolicy:'IfNotPresent'}]}}}})]);
@@ -122,6 +127,15 @@ function importHostedImage(image, prefix, exec = execFileSync) {
   } catch (e) { throw new Error(`signed browser image transfer failed: ${transferWhy(e)}`); }
 }
 
+/* WHY THE KUBELET REFUSED, the cause kept (2026-11-22). Its message repeats the image name three times before the
+   cause ("Back-off pulling image … ErrImagePull: failed to pull and unpack image … failed to resolve reference …:
+   pull access denied … insufficient_scope"); the first 160 characters ended at "docker.io/wv" and the night's alert
+   said nothing. The cause is at the end. */
+function pullWhy(message) {
+  const m = String(message || '').replace(/\s+/g, ' ').trim();
+  return m.length > 160 ? '…' + m.slice(-160) : m;
+}
+
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /*
@@ -162,7 +176,7 @@ function prePullImage(image, prefix, { dep, container, run, log = () => {}, exec
       const waiting = st && st.state && st.state.waiting;
       if (st && (st.imageID || (st.state && (st.state.running || st.state.terminated)))) { log(`${ns}: ${image} pulled by the cluster itself`); return; }
       if (waiting && /ErrImagePull|ImagePullBackOff|InvalidImageName|ErrImageNeverPull/.test(waiting.reason || '')) {
-        throw new Error(`signed browser image transfer failed: the cluster could not pull it (${waiting.reason}: ${String(waiting.message || '').slice(0, 160)})`);
+        throw new Error(`signed browser image transfer failed: the cluster could not pull it (${waiting.reason}: ${pullWhy(waiting.message)})`);
       }
       if (now() > until) throw new Error('signed browser image transfer failed: the pull did not finish in 25 minutes');
       sleep(15000);
@@ -184,4 +198,4 @@ if (require.main === module) {
     if (!ok) process.exitCode = 1;
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { syncAll, syncRegistryCredentials, importHostedImage, prePullImage, transferWhy, backoffMs };
+module.exports = { syncAll, syncRegistryCredentials, importHostedImage, prePullImage, transferWhy, pullWhy, backoffMs };

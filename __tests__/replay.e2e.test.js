@@ -163,6 +163,8 @@ describe('parameterized Maps routine with fresh, independently read business car
 describe('Maps tool through the actual agent and real browser',()=>{
   it('saves only fresh leads from the substituted second query',async()=>{
     const context=await browser.newContext();
+    // the Places list is asked first; this fixture has none, so the routine falls back to Maps — offline, never the real Google
+    await context.route('https://www.google.com/search**',async route=>route.fulfill({status:404,contentType:'text/html',body:''}));
     await context.route('https://www.google.com/maps/**',async route=>{const url=new URL(route.request().url());const response=await fetch(base+url.pathname+url.search);await route.fulfill({contentType:'text/html',body:await response.text()});});
     const page=await context.newPage();
     for(const args of [{business:'hairdressers',city:'Rotterdam',language:'nl',categoryTerms:['kapper'],limit:1},{business:'animal doctors',city:'Amsterdam',language:'nl',categoryTerms:['dierenarts'],limit:1}]){

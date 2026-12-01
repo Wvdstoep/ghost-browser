@@ -21,9 +21,18 @@ describe('loopOf — the pattern a person spots instantly', () => {
     expect(l.distinct).toBe(2);
     expect(l.times).toBeGreaterThanOrEqual(4);
   });
-  it('ignores query strings, which differ on every bounce', () => {
-    const navs = Array.from({ length: 10 }, (_, i) => nav(`https://x.app/login?r=${i}`));
+  it('ignores what changes on every bounce: challenge tokens, tracking and session values', () => {
+    const navs = Array.from({ length: 10 }, (_, i) => nav(`https://x.app/login?__cf_chl_tk=${i}&utm_source=a${i}`));
     expect(loopOf(navs).url).toBe('https://x.app/login');
+    const g = Array.from({ length: 8 }, (_, i) => nav(`https://www.google.com/search?q=kapper&sei=${i}&ved=${i}`));
+    expect(loopOf(g).url).toBe('https://www.google.com/search?q=kapper');
+  });
+  /* 2026-11-21: paging through "kapper Hilversum" and one more search recorded google.com as walled, and every job
+     naming a google.com address was refused. Different searches are different pages. */
+  it('different searches on one site are not a loop', () => {
+    const qs = ['kapper+Hilversum', 'kapper+Hilversum&start=10', 'kapper+Hilversum&start=20', 'autobedrijf+Hilversum', 'kapper+Bussum', 'fryzjer+Olsztyn'];
+    const navs = qs.map((q, i) => nav(`https://www.google.com/search?q=${q}&udm=1&sei=x${i}`));
+    expect(loopOf(navs)).toBe(null);
   });
   it('normal browsing is not a loop', () => {
     expect(loopOf([nav('/a'), nav('/b'), nav('/c'), nav('/d'), nav('/e'), nav('/f')])).toBe(null);

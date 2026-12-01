@@ -7,7 +7,9 @@ function inputs(value) {
   if (!/^[a-z]{2,3}(?:-[a-zA-Z]{2,4})?$/.test(language)) throw new Error('Use a Maps display language such as en or nl.');
   const categoryTerms = (Array.isArray(value.categoryTerms) ? value.categoryTerms : [business]).map(x => String(x).trim()).filter(Boolean).slice(0, 12);
   if (!business || !city || business.length > 160 || city.length > 160 || !categoryTerms.length) throw new Error('Business type, city and category terms are required.');
-  return { business, city, language, categoryTerms, limit: Math.min(25, Math.max(1, Math.floor(Number(value.limit) || 10))) };
+  // the market to search in ("nl"): a browser whose address is elsewhere (the owner's phone reads as Płońsk) still gets that country
+  const country = /^[a-z]{2}$/i.test(String(value.country || '')) ? String(value.country).toLowerCase() : '';
+  return { business, city, language, country, categoryTerms, limit: Math.min(25, Math.max(1, Math.floor(Number(value.limit) || 10))) };
 }
 function canReuseMapsCard(card) {
   return !!(card && card._persisted !== false && card.kind === 'browser-routine' && card.routine === 'google.maps.search' && card.routineVersion === 1 && card.lastVerified && !card.quarantined);
@@ -39,6 +41,62 @@ function readPlace() {
     website: main.querySelector('a[data-item-id="authority"]')?.href || '', mapsUrl: location.href };
 }
 
+/*
+ * THE PLACES LIST, READ AS A PERSON SEES IT (2026-11-21). Web Google Maps stops at six places and then says
+ * "You're seeing a limited view of Google Maps" — measured in the cloud browser and on the owner's phone alike, so
+ * every search here found at most six. Google Search's Places tab (udm=1) lists ten a page, page after page. Its
+ * markup differs between the phone and desktop layouts, so this reads what both SHOW: every place has a "Route"
+ * link; the block around one such link is one place; its first line is the name, then rating, (count), " · category",
+ * a status line that on desktop ends with the phone number, "N+ jaar actief", and the Website / booking / WhatsApp
+ * links. Sponsored places (ad links, "Gesponsord") are left out. Runs in the page; no external dependencies.
+ */
+function readPlacesList() {
+  const ROUTE = /^(route|directions|routebeschrijving|wegbeschrijving|trasa|dojazd|itinéraire|itinerario|route berechnen)$/i;
+  const NOISE = /^(alles bekijken|see all|zobacz wszystko|\d+:\d\d|\t|)$/i;
+  const clean = (t) => String(t || '').replace(/[⁦-⁩‎‏‪-‮]/g, '').replace(/\s+/g, ' ').trim();
+  const text = (a) => clean(a.textContent || a.getAttribute('aria-label') || '');
+  const routes = [...document.querySelectorAll('a')].filter((a) => ROUTE.test(text(a)) && a.getClientRects().length);
+  const countRoutes = (el) => routes.filter((r) => el.contains(r)).length;
+  const out = [];
+  for (const r of routes) {
+    let blk = r.parentElement;
+    while (blk && blk.parentElement && blk.parentElement !== document.body && countRoutes(blk.parentElement) === 1) blk = blk.parentElement;
+    if (!blk) continue;
+    const links = [...blk.querySelectorAll('a')];
+    const raw = String(blk.innerText || '').split('\n').map(clean);
+    if (raw.some((l) => /^(gesponsord|sponsored|sponsorowane|anzeige|annonce)$/i.test(l)) || links.some((a) => /\/aclk\?/.test(a.getAttribute('href') || ''))) continue;
+    const lines = raw.filter((l) => !NOISE.test(l));
+    const name = lines[0] || '';
+    if (!name || /^\d/.test(name)) continue;
+    const joined = lines.join('\n');
+    const rating = (joined.match(/(?:^|\n)(\d[.,]\d)(?=\s*(?:\(|\n|$))/) || [])[1];
+    const count = (joined.match(/\((\d[\d.,\s]*)\)/) || [])[1];
+    const catLine = lines.find((l) => /^·\s*\S/.test(l) || /^\d[.,]\d\s*\(\d[\d.,]*\)\s*·/.test(l)) || '';
+    const category = clean(catLine.split('·').pop());
+    const years = (joined.match(/(\d+)\+?\s*(?:jaar actief|years in business|lat w branży|lat działalności)/i) || [])[1];
+    const status = lines.find((l) => /(open|gesloten|closed|otwarte|zamknięte|sluit|opens)/i.test(l)) || '';
+    const phone = (status.match(/·\s*(\+?\d[\d\s-]{7,}\d)\s*$/) || [])[1] || '';
+    const href = (re) => { const a = links.find((x) => re.test(text(x))); return a ? a.href : ''; };
+    const wa = links.find((a) => /wa\.me\//.test(a.href));
+    const sms = links.find((a) => /^sms:/.test(a.getAttribute('href') || ''));
+    out.push({
+      name, category, rating: rating ? Number(rating.replace(',', '.')) : null,
+      ratingsCount: count ? Number(count.replace(/[.,\s]/g, '')) : null, yearsActive: years ? Number(years) : null,
+      phone: phone || (sms ? sms.getAttribute('href').slice(4) : '') || (wa ? '+' + (wa.href.match(/wa\.me\/(\d+)/) || [])[1] : ''),
+      website: href(/^(website|witryna|site web|webseite)$/i),
+      booking: href(/^(online boeken|afspraak maken|book online|boek online|book|zarezerwuj|umów wizytę|reserveren|reserve a table)$/i),
+      whatsapp: !!wa, mapsUrl: r.href,
+    });
+  }
+  return out;
+}
+
+/** The Places tab for this search, in the market of the search when a country is given. */
+function placesUrl(input, start = 0, baseUrl = 'https://www.google.com') {
+  const q = encodeURIComponent(input.business + ' ' + input.city).replace(/%20/g, '+');
+  return `${baseUrl}/search?q=${q}&udm=1&hl=${encodeURIComponent(input.language)}${input.country ? '&gl=' + input.country.toLowerCase() : ''}${start ? '&start=' + start : ''}`;
+}
+
 async function rejectOptionalConsent(page) {
   if (!/^https:\/\/consent\.google\.[a-z.]+\//i.test(page.url())) return false;
   const button = page.getByRole('button', { name: /^(Alles afwijzen|Reject all|Alle ablehnen|Tout refuser|Rechazar todo|Rifiuta tutto)$/i });
@@ -54,6 +112,53 @@ async function searchPlaces(page, raw, { store = null, timeout = 20000, baseUrl 
   const query = input.business + ' ' + input.city;
   const intent = 'routine.google.maps.search.v1';
   const previous = store && store.get('https://www.google.com', intent);
+  /* THE PLACES LIST FIRST: ten a page, page after page, where web Maps stops at six. */
+  const fromList = new Map();
+  for (let start = 0; start <= 40 && fromList.size < input.limit * 2; start += 10) {
+    const resp = await page.goto(placesUrl(input, start, baseUrl), { waitUntil: 'domcontentloaded', timeout: 45000 });
+    // an error page has no list: straight to the Maps fallback (a Google block is a 429 on /sorry/, handled below)
+    if (resp && typeof resp.ok === 'function' && !resp.ok() && !/\/sorry\//.test(String(typeof resp.url === 'function' ? resp.url() : ''))) break;
+    if (await rejectOptionalConsent(page).catch(() => false)) await page.goto(placesUrl(input, start, baseUrl), { waitUntil: 'domcontentloaded', timeout: 45000 });
+    // the list comes with the page: never wait long for one that is not there
+    await page.waitForFunction(() => /\/sorry\//.test(location.href) || [...document.querySelectorAll('a')].some((a) => /^(route|directions|routebeschrijving|wegbeschrijving|trasa|dojazd)$/i.test((a.textContent || '').trim())), null, { timeout: Math.min(timeout, 8000) }).catch(() => {});
+    const gate = await page.evaluate(readSearch);
+    if (gate.kind === 'challenge_required' || gate.kind === 'login_required') return { ...gate, input, leads: [], complete: false };
+    const before = fromList.size;
+    const rows = await page.evaluate(readPlacesList).catch(() => []);
+    for (const row of Array.isArray(rows) ? rows : []) if (row && row.name && !fromList.has(fold(row.name))) fromList.set(fold(row.name), row);
+    if (fromList.size === before) break;
+  }
+  if (fromList.size) {
+    const leads = [], rejected = [], seen = new Set();
+    for (const row of [...fromList.values()].slice(0, 50)) {
+      if (leads.length >= input.limit) break;
+      // its own Maps card: the address, and the category Maps prints, which is the check
+      await page.goto(baseUrl + '/maps/search/?api=1&query=' + encodeURIComponent(row.name + ' ' + input.city) + '&hl=' + encodeURIComponent(input.language), { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.waitForFunction(() => !!document.querySelector('[data-item-id="address"]') || !!document.querySelector('[role="feed"] a[href*="/maps/place/"]') || /\/sorry\//.test(location.href), null, { timeout }).catch(() => {});
+      const gate = await page.evaluate(readSearch);
+      if (gate.kind !== 'results') return { ...gate, input, leads, rejected, complete: false };
+      if (!(await page.evaluate(() => !!document.querySelector('[data-item-id="address"]'))) && gate.links[0]) {
+        await page.goto(gate.links[0].url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.waitForFunction(() => !!document.querySelector('[data-item-id="address"]'), null, { timeout }).catch(() => {});
+      }
+      const place = await page.evaluate(readPlace);
+      const category = place.category || row.category;
+      const inCity = place.address ? contains(place.address, input.city) : true;
+      if (!place.name || !category || !inCity || !input.categoryTerms.some(term => contains(category, term))) {
+        rejected.push({ name: place.name || row.name, category, address: place.address, reason: 'Missing details or category/city does not match.' });
+        continue;
+      }
+      const key = fold(place.name + ' ' + place.address);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      leads.push({ ...place, category, phone: place.phone || row.phone, website: place.website || row.website,
+        rating: row.rating, ratingsCount: row.ratingsCount, yearsActive: row.yearsActive, booking: row.booking || '', whatsapp: row.whatsapp,
+        city: input.city, kind: 'place', platform: 'google', url: place.mapsUrl, postUrl: place.mapsUrl,
+        why: 'Found in Google\'s Places list for ' + query + '; category and address read from its Maps card', sourceQuery: query });
+    }
+    return finish(leads, rejected);
+  }
+  /* FALLBACK: web Maps' own list (at most six; "limited view"). */
   const url = baseUrl + '/maps/search/?api=1&query=' + encodeURIComponent(query) + '&hl=' + encodeURIComponent(input.language);
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
   await page.waitForFunction(() => document.querySelector('[role="feed"], h1, form[action*="consent"]') || /consent\.google\.|accounts\.google\./.test(location.hostname), null, { timeout }).catch(() => {});
@@ -101,14 +206,18 @@ async function searchPlaces(page, raw, { store = null, timeout = 20000, baseUrl 
     leads.push({ ...place, city: input.city, kind: 'place', platform: 'google', url: place.mapsUrl, postUrl: place.mapsUrl,
       why: 'Category and address read from Maps match ' + query, sourceQuery: query });
   }
-  const result = { kind: leads.length ? 'success' : 'unconfirmed', input, query, leads, rejected,
-    complete: leads.length >= input.limit, mode: canReuseMapsCard(previous) ? 'replay' : 'record' };
-  // The card contains a reusable contract only. Never retain the old query, businesses or results.
-  result.recordingSaved = false;
-  if (store && leads.length) result.recordingSaved = !!store.put({ origin: 'https://www.google.com', intent, kind: 'browser-routine',
-    routine: 'google.maps.search', routineVersion: 1, inputKeys: ['business','city','language','categoryTerms','limit'],
-    uses: (previous?.uses || 0) + (result.mode === 'replay' ? 1 : 0), lastUsed: Date.now(),
-    learnedAt: previous?.learnedAt || Date.now(), lastVerified: Date.now(), confidence: Math.min(5, (previous?.confidence || 0) + 1) });
-  return result;
+  return finish(leads, rejected);
+
+  function finish(leads, rejected) {
+    const result = { kind: leads.length ? 'success' : 'unconfirmed', input, query, leads, rejected,
+      complete: leads.length >= input.limit, mode: canReuseMapsCard(previous) ? 'replay' : 'record' };
+    // The card contains a reusable contract only. Never retain the old query, businesses or results.
+    result.recordingSaved = false;
+    if (store && leads.length) result.recordingSaved = !!store.put({ origin: 'https://www.google.com', intent, kind: 'browser-routine',
+      routine: 'google.maps.search', routineVersion: 1, inputKeys: ['business','city','language','country','categoryTerms','limit'],
+      uses: (previous?.uses || 0) + (result.mode === 'replay' ? 1 : 0), lastUsed: Date.now(),
+      learnedAt: previous?.learnedAt || Date.now(), lastVerified: Date.now(), confidence: Math.min(5, (previous?.confidence || 0) + 1) });
+    return result;
+  }
 }
-module.exports = { canReuseMapsCard, inputs, contains, readSearch, readPlace, searchPlaces, rejectOptionalConsent };
+module.exports = { canReuseMapsCard, inputs, contains, readSearch, readPlace, readPlacesList, placesUrl, searchPlaces, rejectOptionalConsent };

@@ -730,6 +730,34 @@ function createSessionRing({ run, pickDevice, log = console, now = Date.now, wai
      */
     async upload(s, { index, name, mime, bytes }) {
       const where = s.ring.name;
+      /*
+       * THE PICKER THE PAGE OPENS ITSELF (app 1.02+, 2026-12-01). Facebook's composer took a file only from the
+       * picker its own "Video" tap opens: the file put into its input from the page arrived ("files":1) and the
+       * composer never showed it. A real tap on the element now opens that picker in the phone's browser, the
+       * app holds it, and the file is handed to it the way Android's own picker would. An older app answers
+       * "unsupported" and the file goes into the field from the page, as before; so does an element whose tap
+       * opens no picker.
+       */
+      const chooser = async () => { try { return await call(s, '/v1/file_chooser', {}, 15000); } catch (_) { return null; } };
+      if (await chooser()) {
+        await this.click(s, { index });
+        let open = null;
+        for (let k = 0; k < 6 && !(open && open.open); k += 1) { await wait(500); open = await chooser(); }
+        if (open && open.open) {
+          const b64 = Buffer.from(bytes).toString('base64');
+          for (let o = 0; o < b64.length; o += UPLOAD_CHUNK) {
+            const got = await call(s, '/v1/file_chunk', { b64: b64.slice(o, o + UPLOAD_CHUNK), first: o === 0 }, 60000).catch(() => null);
+            if (!got || typeof got.bytes !== 'number') { await call(s, '/v1/file_cancel', {}, 15000).catch(() => {}); return { error: `the file did not reach ${where}`, onDevice: where }; }
+          }
+          const r = await call(s, '/v1/file_pick', { name, mime }, 60000).catch((e) => ({ error: e.message }));
+          if (!r || r.error || !r.picked) return { error: (r && r.error) || `the picker on ${where} did not take the file`, onDevice: where };
+          await wait(1500);
+          const here = await info(s);
+          return { uploaded: { bytes: Number(r.bytes) || 0, files: 1 }, via: 'picker', url: here.url, onDevice: where,
+            ...(open.accept && mime && !String(open.accept).split(',').some((a) => { a = a.trim().toLowerCase(); return !a || a === mime || (a.endsWith('/*') && mime.startsWith(a.slice(0, -1))) || (a.startsWith('.') && String(name).toLowerCase().endsWith(a)); })
+              ? { notice: `the picker asked for ${open.accept}; the file is ${mime}` } : {}) };
+        }
+      }
       const t = await askObj(s, page.uploadTargetJs(page.elementRef(s.ring.mode, Number(index) - 1)));
       if (!t) return { error: `the page on ${where} could not be asked (an older Ghost Browser app?)`, onDevice: where };
       if (t.error) return { error: `${t.error} (element [${index}])`, onDevice: where };

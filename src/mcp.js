@@ -25,7 +25,7 @@ const tools = [
   ['browser_screenshot', 'Capture an image of the current page.', { sessionId: id }, ['sessionId']],
   ['browser_close', 'Close your browser session.', { sessionId: id }, ['sessionId']],
   ['browser_images', 'List the pictures on the current page, biggest first and numbered, with their address, alt text and size. Use browser_save_image to keep one.', { sessionId: id }, ['sessionId']],
-  ['browser_save_image', 'Keep a picture from the current page — by its number from browser_images, or its src — read through this session, so signed-in and generated images (e.g. Google Flow) work. Returns a fileId for browser_upload_file or a shop\'s image import.', { sessionId: id, image: { type: 'integer', minimum: 1 }, src: string('Picture address from browser_images.'), name: string('File name to keep it under.') }, ['sessionId']],
+  ['browser_save_image', 'Keep a picture from the current page — by its number from browser_images, or its src — read through this session, so signed-in and generated images (e.g. Google Flow) work. A video (mp4, webm, mov, up to 64 MB) is kept the same way from its src address, e.g. to post it with browser_upload_file. Returns a fileId for browser_upload_file or a shop\'s image import.', { sessionId: id, image: { type: 'integer', minimum: 1 }, src: string('Picture address from browser_images.'), name: string('File name to keep it under.') }, ['sessionId']],
   ['browser_upload_file', 'Put a kept file (fileId from browser_save_image) into a numbered upload button or file field from the most recent analysis, e.g. a product photo as a reference image.', { sessionId: id, index: { type: 'integer', minimum: 1 }, fileId: string('fileId from browser_save_image.') }, ['sessionId', 'index', 'fileId']],
   ['browser_file', 'Show a kept picture (fileId from browser_save_image).', { fileId: string('fileId from browser_save_image.') }, ['fileId']],
   ['watcher_feed', "Read a watcher's feed: what it found, newest and most urgent first, deduped across passes. A sources watcher also returns how each source stood on its last read (ok, blocked, thin, timeout).", { watcherId: string('The watcher (automation) id.'), limit: { type: 'integer', minimum: 1 } }, ['watcherId']],
@@ -33,10 +33,37 @@ const tools = [
   ['browser_status', 'Where a session is now and whether the human check of a site ("verify you are human") is still up. After a check the owner is sent a notification on their phone; call this to see when it is solved instead of waiting blind.', { sessionId: id }, ['sessionId']],
   ['browser_wait_for', 'Wait until a text appears on the page (at most 60 s), then say where: the address, and the link nearest to that text, e.g. the own link of the new post after Post, or of a comment after Reply.', { sessionId: id, text: string('The text to wait for.'), timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 } }, ['sessionId', 'text']],
   ['watcher_watch_post', 'Watch a post (Facebook group or page post link) for new comments: a watcher reads its whole comment thread every few hours, keeps every branch, drafts replies for the ones waiting on you, and sends a notification to the phone of the owner when new comments wait. Returns the watcher id for watcher_feed and watcher_run.', { url: string('The post link.'), everyHours: { type: 'integer', minimum: 1, maximum: 24 }, name: string('A name for the watcher.') }, ['url']],
+  ['maps_search', 'Find local businesses of one kind in one town, without driving the browser yourself: reads Google\'s Places list (ten a page, where web Google Maps stops at six), opens each place\'s Maps card and returns the ones whose category and town match — name, category, address, phone, website (a booking platform, social page or directory given as the website is NOT their own site), rating and how many ratings, years active, booking link. No AI involved; takes about a minute for ten. Read only: contacts nobody.',
+    { business: string('What to look for, in the local language, e.g. "kapper".'), city: string('The town, e.g. "Hilversum".'),
+      country: { type: 'string', minLength: 2, maxLength: 2, description: 'Two-letter country of the town (NL, PL, ...): the market Google searches.' },
+      language: { type: 'string', description: 'Display language, e.g. nl. Default: the country\'s.' },
+      categoryTerms: { type: 'array', items: { type: 'string' }, description: 'Words the category Maps prints must contain, in that language, e.g. ["kapper","kapsalon","barbier"]. Default: the business word.' },
+      limit: { type: 'integer', minimum: 1, maximum: 10, description: 'How many (default 10, at most 10 per call).' } }, ['business', 'city']],
   ['watcher_run', 'Start one pass of a watcher now. A sources watcher refuses a pass within five minutes of the last one.', { watcherId: string('The watcher (automation) id.') }, ['watcherId']],
+  /* Compliance-APK (compliance.js): listed only on a browser the owner connected to it. PASSIVE: what a visitor sees. */
+  ['compliance_scan_site', "Scan a company website for public compliance problems with Compliance-APK and wait for the verdict: accessibility (EAA, static HTML), the online withdrawal button of a webshop, e-mail spoofing protection (SPF/DMARC/MX), website security (HTTPS, certificate, headers, versions) and privacy (trackers before consent). Passive: what a normal visitor's browser does, a few pages at most, no probing. Returns the overall verdict (ROOD/ORANJE/GROEN, every finding), the LEGAL check (legal: verdict over only what a law requires of this company, laws, openFacts = facts still unknown), each finding marked [verplicht] (a law requires it), [mogelijk] (required if an unknown fact is true) or [aanbevolen] (no legal duty: a risk, never call it a breach of the law), and summaryNl, a factual Dutch sentence for an e-mail that names obligations only where they apply. Give size/consumers/cbwSector when known.",
+    { url: string('Domain or URL, e.g. "fietsen.nl".'), name: string('Company name.'), sector: string('Sector.'), city: string('Town.'), kvk: { type: 'string', pattern: '^[0-9]{8}$', description: 'KvK number, 8 digits.' },
+      source: { type: 'string', enum: ['manual', 'leadflow', 'api'], description: 'Where the company came from (default api).' }, leadflowLeadId: string('The LeadFlow lead id, when it came from LeadFlow.'),
+      size: { type: 'string', enum: ['', 'micro', 'klein', 'middel', 'groot'], description: 'Company size, decides the accessibility duty: micro = under 10 staff AND at most EUR 2M turnover (exempt from the EAA), klein = 10-49 or more than EUR 2M, middel = 50-249, groot = 250+. Empty = unknown.' },
+      consumers: { type: 'string', enum: ['', 'ja', 'nee'], description: 'Does it sell to consumers? nee = business-only (no withdrawal-button or EAA duty). Empty = unknown (then read from the site).' },
+      cbwSector: { type: 'string', enum: ['', 'ja', 'nee'], description: 'Is it in a sector of the Cyberbeveiligingswet (NIS2)? Only then can security findings be legal duties (medium/large companies).' } }, ['url']],
+  ['compliance_browser_scan', "Run the full accessibility test (axe-core in a real browser: contrast, rendered page, ARIA) on a finished compliance scan and merge it in: score, verdict and summaryNl are recalculated. One clean browser session, one page, no clicks; closed afterwards. Give scanId (from compliance_scan_site), or url to scan first.",
+    { scanId: string('A finished scan id from compliance_scan_site.'), url: string("Page to test (default: the scan's homepage), or the site to scan first when no scanId.") }, []],
+  ['compliance_list_companies', 'List the companies Compliance-APK has scanned, with their latest overall verdict, legal verdict (legal: only what a law requires of that company), score, counts, webshop and withdrawal state and summaryNl.',
+    { verdict: { type: 'string', enum: ['ROOD', 'ORANJE', 'GROEN'], description: 'Overall verdict (every finding).' }, legal: { type: 'string', enum: ['ROOD', 'ORANJE', 'GROEN'], description: 'Legal verdict: only findings a law requires (or may require) of the company.' }, q: string('Search in name, domain, city, sector, notes.'), status: { type: 'string', enum: ['nieuw', 'benaderd', 'klant', 'afgewezen'] },
+      sector: string('Exact sector name.'), webshop: { type: 'string', enum: ['ja', 'nee', 'zonder-knop'], description: 'zonder-knop = webshops without a withdrawal button.' },
+      sort: { type: 'string', enum: ['date_desc', 'date_asc', 'score_asc', 'score_desc', 'name'] }, limit: { type: 'integer', minimum: 1, maximum: 500 } }, []],
+  ['compliance_get_company', 'One company from Compliance-APK: its details, the latest finished scan with all findings per category, and the scan history (newest first).',
+    { idOrDomain: string('A c_… id, a domain or a URL.') }, ['idOrDomain']],
+  ['compliance_update_company', 'Change a company in Compliance-APK: status (nieuw, benaderd, klant, afgewezen), notes (REPLACED, not appended: read it first with compliance_get_company to add to it), name, sector, city, kvk, legalForm, leadflowLeadId, and the facts that decide which laws apply: size, consumers, cbwSector ("" = unknown). Only set a fact you actually know (from the site, KvK or the owner).',
+    { id: string('A c_… id or the domain.'), status: { type: 'string', enum: ['nieuw', 'benaderd', 'klant', 'afgewezen'] }, notes: { type: 'string', maxLength: 5000 },
+      name: string('Company name.'), sector: string('Sector.'), city: string('Town.'), kvk: { type: 'string', pattern: '^[0-9]{8}$' }, legalForm: string('BV, VOF, eenmanszaak, ...'), leadflowLeadId: string('LeadFlow lead id.'),
+      size: { type: 'string', enum: ['', 'micro', 'klein', 'middel', 'groot'], description: 'Company size, decides the accessibility duty: micro = under 10 staff AND at most EUR 2M turnover (exempt from the EAA), klein = 10-49 or more than EUR 2M, middel = 50-249, groot = 250+. Empty = unknown.' },
+      consumers: { type: 'string', enum: ['', 'ja', 'nee'], description: 'Does it sell to consumers? nee = business-only (no withdrawal-button or EAA duty). Empty = unknown (then read from the site).' },
+      cbwSector: { type: 'string', enum: ['', 'ja', 'nee'], description: 'Is it in a sector of the Cyberbeveiligingswet (NIS2)? Only then can security findings be legal duties (medium/large companies).' } }, ['id']],
 ].map(([name, description, properties, required]) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
-  annotations: { readOnlyHint: ['browser_list', 'browser_profiles', 'browser_analyze', 'browser_console', 'browser_read', 'browser_extract_product', 'browser_screenshot', 'browser_images', 'browser_file', 'watcher_feed', 'egress_check', 'browser_status', 'browser_wait_for'].includes(name),
+  annotations: { readOnlyHint: ['maps_search', 'browser_list', 'browser_profiles', 'browser_analyze', 'browser_console', 'browser_read', 'browser_extract_product', 'browser_screenshot', 'browser_images', 'browser_file', 'watcher_feed', 'egress_check', 'browser_status', 'browser_wait_for', 'compliance_list_companies', 'compliance_get_company'].includes(name),
     destructiveHint: ['browser_click', 'browser_type', 'browser_upload_file', 'browser_press_key', 'browser_click_at'].includes(name), openWorldHint: true },
 }));
 
@@ -53,9 +80,13 @@ function validate(tool, args) {
   for (const key of schema.required) if (!(key in args)) throw new Error(`Missing ${key}`);
   for (const [key, value] of Object.entries(args)) {
     const p = schema.properties[key];
-    if (!p || (p.type === 'integer' ? !Number.isInteger(value) : typeof value !== p.type) ||
+    // a list is typeof "object": maps_search's categoryTerms was refused as "Invalid categoryTerms" (2026-11-21)
+    if (!p || (p.type === 'integer' ? !Number.isInteger(value) : p.type === 'array' ? (!Array.isArray(value) || value.length > 50 || value.some((v) => typeof v !== ((p.items && p.items.type) || 'string'))) : typeof value !== p.type) ||
+        (p.maximum !== undefined && typeof value === 'number' && value > p.maximum) ||
         (p.minLength && value.length < p.minLength) || (p.minimum !== undefined && value < p.minimum) ||
-        (typeof value === 'number' && !Number.isFinite(value))) throw new Error(`Invalid ${key}`);
+        (typeof value === 'number' && !Number.isFinite(value)) ||
+        (p.enum && !p.enum.includes(value)) || (p.pattern && !new RegExp(p.pattern).test(value)) ||
+        (p.maxLength && typeof value === 'string' && value.length > p.maxLength)) throw new Error(`Invalid ${key}`);
   }
   if (args.sessionId && !/^s-[a-z0-9]+-[a-z0-9]+$/.test(args.sessionId)) throw new Error('Invalid sessionId');
   if (args.fileId && !/^f[0-9a-f]{16}$/.test(args.fileId)) throw new Error('Invalid fileId');
@@ -69,9 +100,14 @@ function validate(tool, args) {
   }
 }
 
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+
+/* The compliance tools exist on a browser only once the owner connected Compliance-APK (compliance.js). */
+const isCompliance = (t) => t.name.startsWith('compliance_');
+
 const CONNECTOR_ORIGINS = new Set(['https://claude.ai', 'https://claude.com']);
 
-function createHandler({ requestApi, toolset = tools }) {
+function createHandler({ requestApi, toolset = tools, complianceConnected = () => false }) {
   return async (req, res) => {
     // Browser-originated requests are not needed by CLI clients; refuse them to prevent cross-site use.
     // Claude's own connector origins are the exception: claude.ai may present one when it relays a call.
@@ -79,10 +115,11 @@ function createHandler({ requestApi, toolset = tools }) {
     if (origin && !CONNECTOR_ORIGINS.has(origin)) return res.status(403).json({ error: 'Browser origins are not supported' });
     const server = new Server({ name: 'ghost-browser', version: '1.0.0' }, { capabilities: { tools: {} } });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolset }));
+    const offered = () => toolset.filter((t) => !isCompliance(t) || complianceConnected());
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: offered() }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       try {
-        const tool = toolset.find(t => t.name === params.name);
+        const tool = offered().find(t => t.name === params.name);
         if (!tool) throw new Error('Unknown tool');
         const args = params.arguments || {};
         validate(tool, args);
@@ -110,8 +147,14 @@ function createHandler({ requestApi, toolset = tools }) {
           watcher_feed: ['GET', `/v1/watchers/${encodeURIComponent(String(args.watcherId))}/feed${args.limit ? `?limit=${Number(args.limit)}` : ''}`],
           egress_check: ['GET', '/v1/egress'],
           watcher_run: ['POST', `/v1/workflows/${encodeURIComponent(String(args.watcherId))}/run`, {}],
+          maps_search: ['POST', '/v1/maps/search', { business: args.business, city: args.city, country: args.country, language: args.language, categoryTerms: args.categoryTerms, limit: Math.min(10, Number(args.limit) || 10) }],
           browser_status: ['GET', `${base}/status`],
           browser_wait_for: ['POST', `${base}/wait`, { text: args.text, ...(args.timeoutMs ? { timeoutMs: args.timeoutMs } : {}) }],
+          compliance_scan_site: ['POST', '/v1/compliance/scan', pick(args, ['url', 'name', 'sector', 'city', 'kvk', 'source', 'leadflowLeadId', 'size', 'consumers', 'cbwSector'])],
+          compliance_browser_scan: ['POST', '/v1/compliance/browser-scan', pick(args, ['scanId', 'url'])],
+          compliance_list_companies: ['GET', `/v1/compliance/companies?${new URLSearchParams(pick(args, ['verdict', 'legal', 'q', 'status', 'sector', 'webshop', 'sort', 'limit']))}`],
+          compliance_get_company: ['GET', `/v1/compliance/companies/${encodeURIComponent(String(args.idOrDomain))}`],
+          compliance_update_company: ['PATCH', `/v1/compliance/companies/${encodeURIComponent(String(args.id))}`, pick(args, ['status', 'notes', 'name', 'sector', 'city', 'kvk', 'legalForm', 'leadflowLeadId', 'size', 'consumers', 'cbwSector'])],
           watcher_watch_post: ['POST', '/v1/watchers/posts', { url: args.url, ...(args.everyHours ? { everyHours: args.everyHours } : {}), ...(args.name ? { name: args.name } : {}) }],
         };
         const [method, path, body] = routes[tool.name];
@@ -141,7 +184,7 @@ function localApi(port) {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, {
       // x-gb-via: Claude, not the owner at the console screen; it routes like "auto" (server.js placeSession)
       method, headers: { authorization, 'x-gb-via': 'mcp', ...(body ? { 'content-type': 'application/json' } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(150000),   // a walled page tries the server, then loads on a device
+      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(path === '/v1/maps/search' || path.startsWith('/v1/compliance/') ? 300000 : 150000),   // a business search opens ten pages;   // a walled page tries the server, then loads on a device
     });
     const image = response.ok && response.headers.get('content-type')?.startsWith('image/');
     const data = image ? Buffer.from(await response.arrayBuffer()).toString('base64') : await response.json();
@@ -154,7 +197,7 @@ function localApi(port) {
  * the resource metadata (RFC 9728), and it must do so for a revoked or unknown token as well as a
  * missing one — otherwise a revoked connector just fails instead of asking to reconnect.
  */
-function mount(app, { keys, requestApi, challenge = () => 'Bearer', watchKeys = require('./watchKeys') }) {
+function mount(app, { keys, requestApi, challenge = () => 'Bearer', watchKeys = require('./watchKeys'), complianceConnected = () => { try { const c = require('./connectors').get('compliance'); return !!(c && c.apiKey); } catch { return false; } } }) {
   const bearer = require('./keys').auth(keys);
   const watchHandler = createHandler({ requestApi, toolset: watchTools });
   app.all('/mcp', (req, res, next) => {
@@ -182,7 +225,7 @@ function mount(app, { keys, requestApi, challenge = () => 'Bearer', watchKeys = 
       return res.status(401).json({ error: 'invalid_token' });
     }
     return bearer(req, res, next);
-  }, createHandler({ requestApi }));
+  }, createHandler({ requestApi, complianceConnected }));
 }
 
-module.exports = { createHandler, localApi, mount, tools, watchTools };
+module.exports = { createHandler, localApi, mount, tools, watchTools, validate };

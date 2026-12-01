@@ -37,11 +37,11 @@ function request(a) {
   });
   return { post: (p) => ({ send: (b) => call('POST', p, b) }), delete: (p) => call('DELETE', p) };
 }
-function app(pool, owner = 'carla') {
+function app(pool, owner = 'carla', { deviceOnline = null } = {}) {
   const a = express();
   a.use((req, _res, next) => { req.client = { owner, maxConcurrent: 6, console: false }; next(); });
-  a.use('/v1/sessions/:id', makeReviver({ pool, log: { info() {}, warn() {} } }));
-  a.post('/v1/sessions/:id/navigate', (req, res) => { const s = pool.get(req.params.id); res.json({ ok: true, ring: s.ring || null }); });
+  a.use('/v1/sessions/:id', makeReviver({ pool, log: { info() {}, warn() {} }, deviceOnline }));
+  a.post('/v1/sessions/:id/navigate', (req, res) => { const s = pool.get(req.params.id); res.json({ ok: true, ring: s.ring || null, stayOnCluster: !!s.stayOnCluster }); });
   a.delete('/v1/sessions/:id', (req, res) => { try { pool.get(req.params.id); res.json({ closed: true }); } catch { res.status(404).json({ error: 'no such session' }); } });
   return a;
 }
@@ -91,5 +91,57 @@ describe('a timed-out session is reopened by its next call', () => {
     expect(r.status).toBe(200);
     expect(r.headers['x-gb-revived']).toBeUndefined();
     expect(pool.created).toEqual([]);
+  });
+});
+
+/*
+ * A REOPEN NEVER MOVES A SESSION (2026-11-22). A claude.ai session opened a browser with device "cluster"; it
+ * went idle, reopened by itself on its next call, and that call's facebook.com navigate landed on the owner's
+ * phone (SM-F926B): the reopened session had lost stayOnCluster and routed like "auto".
+ */
+describe('a reopened session stays where it was opened', () => {
+  /* The real pool.close on a stand-in pool: what it remembers is what the reopen can restore. */
+  async function closeIdle(session) {
+    const fake = { sessions: new Map([[session.id, session]]), perOwner: new Map([[session.owner, new Set([session.id])]]),
+      resting: new Map(), limits: { maxContexts: 4 }, log: { info() {}, warn() {} }, vaultSave: async () => true };
+    fake.putResting = BrowserPool.prototype.putResting.bind(fake);
+    await BrowserPool.prototype.close.call(fake, session.id, 'idle');
+    return fake.resting.get(session.id);
+  }
+  const ctx = () => ({ close: async () => {}, pages: () => [] });
+
+  it('a session opened with device "cluster" is remembered as such and comes back pinned to the cluster', async () => {
+    const remembered = await closeIdle({ id: 's-c', owner: 'carla', profile: 'facebook', context: ctx(), stayOnCluster: true,
+      page: { url: () => 'https://www.facebook.com/groups/1', isClosed: () => false }, lastUsed: Date.now() - 20 * 60000 });
+    expect(remembered).toMatchObject({ stayOnCluster: true, ring: null });
+    const pool = fakePool(); pool.putResting('s-c', remembered);
+    const r = await request(app(pool)).post('/v1/sessions/s-c/navigate').send({ url: 'https://www.facebook.com/' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ stayOnCluster: true, ring: null });   // navigate's device routing is skipped for it
+    expect(pool.visited).toEqual(['https://www.facebook.com/groups/1']);
+  });
+  it('a session opened "auto" on the cluster comes back "auto" (it may still be routed by site)', async () => {
+    const remembered = await closeIdle({ id: 's-a', owner: 'carla', profile: 'facebook', context: ctx(),
+      page: { url: () => 'https://example.com/', isClosed: () => false }, lastUsed: Date.now() });
+    expect(remembered.stayOnCluster).toBe(false);
+    const pool = fakePool(); pool.putResting('s-a', remembered);
+    const r = await request(app(pool)).post('/v1/sessions/s-a/navigate').send({});
+    expect(r.body).toMatchObject({ stayOnCluster: false, ring: null });
+  });
+  it('a device session comes back on that device only while it is online; offline is a refusal, not the cloud', async () => {
+    const ring = { deviceId: 'd1', name: 'SM-F926B', profile: '' };
+    const offline = fakePool(); offline.putResting('s-d', rest({ ring }));
+    const r = await request(app(offline, 'carla', { deviceOnline: () => false })).post('/v1/sessions/s-d/navigate').send({});
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/ran on SM-F926B, which is offline now; it was not reopened anywhere else/);
+    expect(offline.created).toEqual([]);            // no cloud browser opened in its place
+    expect(offline.resting.has('s-d')).toBe(true);  // kept for when the phone is back
+
+    const online = fakePool(); online.putResting('s-d', rest({ ring }));
+    const seen = [];
+    const ok = await request(app(online, 'carla', { deviceOnline: (g) => { seen.push(g.deviceId); return true; } })).post('/v1/sessions/s-d/navigate').send({});
+    expect(ok.status).toBe(200);
+    expect(seen).toEqual(['d1']);
+    expect(ok.body.ring).toMatchObject({ deviceId: 'd1', name: 'SM-F926B' });
   });
 });

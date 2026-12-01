@@ -809,8 +809,11 @@ class BrowserPool {
     if (why === 'idle' || why === 'expired') {
       let url = '';
       try { url = s.page && !s.page.isClosed?.() ? s.page.url() : ''; } catch { /* page already gone */ }
+      /* WHERE IT RAN IS PART OF WHAT IT WAS (2026-11-22): a session opened with device "cluster" came back without
+         stayOnCluster, so its next facebook.com navigate was routed to the owner's phone like an "auto" one. */
       this.putResting(id, { owner: s.owner, profile: s.profile || null, url,
-        ring: s.ring ? { deviceId: s.ring.deviceId, name: s.ring.name, profile: s.ring.profile } : null, closedAt: Date.now(), unusedMs: Date.now() - (s.lastUsed || Date.now()), why });
+        ring: s.ring ? { deviceId: s.ring.deviceId, name: s.ring.name, profile: s.ring.profile } : null,
+        stayOnCluster: !!s.stayOnCluster, closedAt: Date.now(), unusedMs: Date.now() - (s.lastUsed || Date.now()), why });
     }
     this.sessions.delete(id);
     const mine = this.perOwner.get(s.owner);

@@ -719,13 +719,15 @@ does not — and if the first results are clearly the other meaning, change the 
 rather than saving them.
 
 THE SEARCH.
-Use maps_search with the business type, city, an explicit display language, matching categoryTerms and requested limit. It opens each card, checks category and city and saves matching leads. Each replay substitutes the current inputs. Handle blockers and partial results explicitly; enrich reviews separately when needed.
-Open https://www.google.com/maps, type the business type and the place, press Enter. You want the
-RESULTS LIST (many places), not one business's card — if Maps jumps straight into a single place,
-go back and broaden the words. Use the category chips under the search box when Maps offers them:
-they are Maps' own filter and they are more reliable than your wording. Scroll the results list to
-load more, and use "Search this area" when you have panned. Ignore sponsored results at the top if
-they are not the right category.
+Use maps_search with the business type, city, an explicit display language, the COUNTRY of the city (nl, pl,
+...), matching categoryTerms and requested limit. It reads Google Search's Places list (ten a page, page after
+page: web Google Maps stops at six, "limited view"), opens each place's Maps card, checks category and city and
+saves matching leads. Each replay substitutes the current inputs. Handle blockers and partial results
+explicitly; enrich reviews separately when needed.
+By hand, the same: https://www.google.com/search?q=<business>+<town>&udm=1&hl=<language>&gl=<country>, then
+"More results" or &start=10, &start=20. The list shows rating, count, category, years active, the phone, and the
+Website and booking buttons; a Website button that goes to a booking platform, a social page or a directory means
+there is no website of its own. Skip sponsored places.
 
 EVERY PLACE IS OPENED. A name in the list is not a lead — somebody has to ring it.
 For each result, click it and read the card:

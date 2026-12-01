@@ -177,3 +177,13 @@ describe('Claude over MCP routes like auto, not like the owner at the console sc
     expect(server).toMatch(/if \(!s\.ring && !s\.stayOnCluster && !atScreen\(req\)\) \{\n[\s\S]{0,200}siteOnDevice\(owner, target/);
   });
 });
+
+/* 2026-11-21: a LeadFlow search (its own key, gb_42c3f) was refused with "connect the device that holds this login"
+   while the owner's phone holding it was online: the gate looked for devices under the key's name only. */
+describe('the job gate looks for the owner\'s devices too', () => {
+  it('a tool\'s job is checked against its own and the owner\'s devices', () => {
+    expect(server).toMatch(/const gate = await ringGate\(\{ goal, owner: req\.client\.owner, owners: ringOwners\(req\) \}\);/);
+    const gate = server.slice(server.indexOf('async function ringGate('), server.indexOf('async function ringGate(') + 2500);
+    expect(gate).toMatch(/for \(const o of who\) \{ if \(dev\) break; try \{ dev = deviceHub\.capableDevice\(o, \{ realIp: true, profile: prof \}\)/);
+  });
+});

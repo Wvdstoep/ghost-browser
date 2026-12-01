@@ -56,7 +56,43 @@ class ServiceBrowser(private val ctx: Context) {
 
     companion object {
         val PATHS = setOf("/v1/navigate", "/v1/info", "/v1/content", "/v1/analyze", "/v1/perceive", "/v1/click",
-            "/v1/click_text", "/v1/type", "/v1/key", "/v1/scroll", "/v1/screenshot", "/v1/eval", "/v1/console")
+            "/v1/click_text", "/v1/type", "/v1/key", "/v1/scroll", "/v1/screenshot", "/v1/eval", "/v1/console",
+            "/v1/file_chooser", "/v1/file_chunk", "/v1/file_pick", "/v1/file_cancel")
+    }
+
+    /*
+     * THE PICKER THE PAGE OPENS ITSELF (2026-12-01). Facebook's composer takes a video only from the picker its
+     * own "Video" tap opens; a file set on its input from the page arrived and was never shown. Without this a
+     * page's picker went nowhere (no onShowFileChooser). Now the tap's picker is held here, the cluster sends the
+     * kept file in pieces (/v1/file_chunk, to a file in the app's cache) and /v1/file_pick hands it to the picker
+     * as Android's own picker would. /v1/file_chooser says whether one is open; /v1/file_cancel closes it.
+     */
+    @Volatile private var chooser: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
+    @Volatile private var chooserAccept: String = ""
+    private val upDir by lazy { java.io.File(ctx.cacheDir, "gb-upload").apply { mkdirs() } }
+    private val upPart get() = java.io.File(upDir, "part")
+
+    private fun fileChooser(): String = JSONObject().put("open", chooser != null).put("accept", chooserAccept).toString()
+    private fun fileChunk(b64: String, first: Boolean): String {
+        if (first) { upDir.listFiles()?.forEach { it.delete() } }
+        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        java.io.FileOutputStream(upPart, !first).use { it.write(bytes) }
+        return JSONObject().put("bytes", upPart.length()).toString()
+    }
+    private fun filePick(name: String, mime: String): String {
+        val cb = chooser ?: return "{\"error\":\"no file picker is open on the page\"}"
+        if (!upPart.exists() || upPart.length() == 0L) return "{\"error\":\"no file was sent\"}"
+        val safe = name.replace(Regex("[^\\w .-]+"), "_").take(80).ifBlank { "upload" }
+        val f = java.io.File(upDir, safe); f.delete()
+        if (!upPart.renameTo(f)) return "{\"error\":\"the file could not be kept on the phone\"}"
+        chooser = null; chooserAccept = ""
+        onMain(5) { cb.onReceiveValue(arrayOf(android.net.Uri.fromFile(f))) }
+        return JSONObject().put("picked", true).put("bytes", f.length()).put("name", safe).put("mime", mime).toString()
+    }
+    private fun fileCancel(): String {
+        val cb = chooser; chooser = null; chooserAccept = ""
+        if (cb != null) onMain(5) { cb.onReceiveValue(null) }
+        return JSONObject().put("open", false).toString()
     }
 
     private fun onMain(timeoutS: Long = 10, block: () -> Unit) {
@@ -102,6 +138,15 @@ class ServiceBrowser(private val ctx: Context) {
                 override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
                     if (m != null) note(w, JSONObject().put("kind", "console").put("level", m.messageLevel().name.lowercase())
                         .put("text", (m.message() ?: "").take(800)).put("source", (m.sourceId() ?: "").takeLast(160)).put("line", m.lineNumber()))
+                    return true
+                }
+                /* The page opened a file picker (its own "Video"/"Photo" tap): held, not shown — the cluster hands
+                   it the kept file through /v1/file_pick (see fileChooser below). */
+                override fun onShowFileChooser(view: WebView?, cb: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+                                               params: FileChooserParams?): Boolean {
+                    try { chooser?.onReceiveValue(null) } catch (e: Exception) {}
+                    chooser = cb
+                    chooserAccept = (params?.acceptTypes ?: emptyArray()).filter { it.isNotBlank() }.joinToString(",")
                     return true
                 }
             }
@@ -264,6 +309,10 @@ class ServiceBrowser(private val ctx: Context) {
             "/v1/screenshot" -> screenshot()
             "/v1/eval" -> evalJs(gbJs + "\n(function(){try{return JSON.stringify((" + body.optString("code") + "))}catch(e){return JSON.stringify({error:String(e)})}})()")
             "/v1/console" -> console(body.optLong("since", 0L))
+            "/v1/file_chooser" -> fileChooser()
+            "/v1/file_chunk" -> fileChunk(body.optString("b64"), body.optBoolean("first", false))
+            "/v1/file_pick" -> filePick(body.optString("name"), body.optString("mime"))
+            "/v1/file_cancel" -> fileCancel()
             else -> "{\"error\":\"unsupported\"}"
         }
     } catch (e: Exception) { "{\"error\":" + JSONObject.quote(e.message ?: "failed") + "}" }

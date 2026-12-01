@@ -26,4 +26,9 @@ describe('the browser image', () => {
     expect(df).toMatch(/PLAYWRIGHT_BROWSERS_PATH=\/ms-playwright/);
     expect(df).toMatch(/--no-install-recommends ca-certificates curl xz-utils xvfb xauth/);
   });
+  /* 2026-11-28: ~1 000 <defunct> chrome processes on one pod: with node as PID 1 nobody reaped Chromium's orphans. */
+  it('runs under tini as PID 1, which reaps orphaned Chromium helpers and still forwards SIGTERM to node', () => {
+    expect(df).toMatch(/install -y --no-install-recommends tini/);
+    expect(df).toMatch(/ENTRYPOINT \["\/usr\/bin\/tini", "--"\]\s*\nCMD \["\/usr\/local\/bin\/entrypoint\.sh"\]/);
+  });
 });

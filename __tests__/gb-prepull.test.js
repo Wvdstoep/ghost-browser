@@ -50,6 +50,16 @@ describe('the pull pod', () => {
     expect(c.calls.filter((x) => x.args.includes('delete')).length).toBe(2);
   });
 
+  /* 2026-11-22: the night's alert ended at "docker.io/wv" — the first 160 characters are the image name three times;
+     the cause (insufficient_scope: the pull token has no right on this repository) is at the end. */
+  it('a refusal keeps the cause, which the kubelet puts last', () => {
+    const msg = 'Back-off pulling image "wvdstoep/ghost-browser:v749": ErrImagePull: failed to pull and unpack image "docker.io/wvdstoep/ghost-browser:v749": failed to resolve reference "docker.io/wvdstoep/ghost-browser:v749": pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed';
+    const c = cluster([{ state: { waiting: { reason: 'ImagePullBackOff', message: msg } } }]);
+    let err; try { prePullImage(image, prefix, { dep, run: c.run, ...fast }); } catch (e) { err = e; }
+    expect(err.message).toMatch(/ImagePullBackOff: …/);
+    expect(err.message).toMatch(/insufficient_scope: authorization failed\)$/);
+  });
+
   it('a pull that never finishes gives up after its limit', () => {
     let t = 0;
     const c = cluster([{ state: { waiting: { reason: 'ContainerCreating' } } }]);

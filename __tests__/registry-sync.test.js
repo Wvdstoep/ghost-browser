@@ -15,6 +15,12 @@ describe('private browser image delivery',()=>{
    const patch=run.mock.calls.find(([args])=>args.includes('patch'))[0];
    expect(JSON.parse(patch.at(-1)).spec.template.spec.imagePullSecrets).toEqual([{name:'other'},{name:'regcred'}]);
  });
+ it('the deployment object carries the added secret, so the pull pod built from it in the same pass uses it',()=>{
+   const t={metadata:{namespace:'ghost-browser',name:'ghost-browser'},spec:{template:{spec:{imagePullSecrets:[{name:'other'}]}}}};
+   const run=vi.fn(args=>args.includes('secret')?JSON.stringify({type:'kubernetes.io/dockerconfigjson',data:{'.dockerconfigjson':'x'}}):'');
+   syncRegistryCredentials(source,t,prefix,run);
+   expect(t.spec.template.spec.imagePullSecrets).toEqual([{name:'other'},{name:'regcred'}]);
+ });
  it('never copies arbitrary application secrets and hides credential-bearing errors',()=>{
    const run=vi.fn(()=>JSON.stringify({type:'Opaque',data:{api:'private-value'}}));
    expect(()=>syncRegistryCredentials(source,target,prefix,run)).toThrow('registry credential synchronization failed');
