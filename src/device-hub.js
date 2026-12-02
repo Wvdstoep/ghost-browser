@@ -376,6 +376,9 @@ function mountDeviceHub(app, authed) {
      * second time. The log was already here and only reachable over HTTP.
      */
     ringWork,
+    /* A line in a device's own activity log from the server side (app control, appControl.js): the owner sees on the
+       Device Hub what was done on their phone, next to what the phone itself reported. */
+    note: (deviceId, line) => pushLog(devices.get(String(deviceId || '')), line),
     deviceLog: (deviceId, after = 0) => {
       const d = devices.get(String(deviceId || ''));
       if (!d) return { lines: [], next: 0 };

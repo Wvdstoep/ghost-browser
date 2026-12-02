@@ -94,6 +94,8 @@ class SettingsActions(
     /* Open the Android screen for each background permission — only ever from a tap here. */
     val onAllowOverlay: () -> Unit = {},
     val onAllowBattery: () -> Unit = {},
+    /* Control other apps (2026-12-02): the allow list, Stop and the activity log, on a screen of its own. */
+    val onOpenAppControl: () -> Unit = {},
 )
 
 @Composable

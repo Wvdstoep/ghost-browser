@@ -1528,6 +1528,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         // Exactly the profiles work from the cluster may run in here ("default" + synced) — what browser_profiles shows.
         val profs = JSONArray(); for (p in ProfileRegistry.deviceProfiles(vm.registry)) profs.put(p)
         val feats = JSONArray().put("native_tap").put("upload_file").put("click_xy").put("drag_xy")
+        if (GbAccessibilityService.instance != null) feats.put("app_control")   // control other apps: only while the service runs
         return JSONObject()
             .put("platform", "android")
             .put("mobileApp", true)   // native app → real touch events
@@ -3874,6 +3875,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     private fun buildSettingsActions() = engineer.myapp.gbmobile.ui.SettingsActions(
+        onOpenAppControl = { try { startActivity(Intent(this, AppControlActivity::class.java)) } catch (e: Exception) {} },
         onAllowOverlay = { requestOverlayPermission() },
         onAllowBattery = { requestBatteryExemption() },
         onSaveClusterUrl = { vm.clusterUrl = it.trim(); settingsUi.clusterUrl = vm.clusterUrl },

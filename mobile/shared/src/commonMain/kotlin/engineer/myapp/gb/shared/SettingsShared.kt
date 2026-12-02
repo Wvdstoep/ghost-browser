@@ -112,6 +112,8 @@ class SettingsHandlers(
     /* The phone opens the Android screen for each background permission; null hides the card (desktop, web). */
     val onAllowOverlay: (() -> Unit)? = null,
     val onAllowBattery: (() -> Unit)? = null,
+    /* The phone: Ghost Browser controls the apps the owner allows (allow list, Stop, activity). Null hides it. */
+    val onOpenAppControl: (() -> Unit)? = null,
 )
 
 /**
@@ -254,7 +256,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
         Text(section, color = cs.onSurface, style = MaterialTheme.typography.titleLarge)
         if (wide) when (section) {
             "Account" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AccountSection(state, h); BackgroundSection(state, h) }
+                Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AccountSection(state, h); AppControlSection(h); BackgroundSection(state, h) }
                 if (h.onOpenApiTokens != null) Column(Modifier.weight(1f)) {
                     SettingsCard("API tokens", "Keys for scripts and other devices") {
                         SGhost("Manage API tokens", Modifier.fillMaxWidth(), h.onOpenApiTokens)
@@ -280,6 +282,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
         } else when (section) {
             "Account" -> {
                 AccountSection(state, h)
+                AppControlSection(h)
                 BackgroundSection(state, h)
                 if (h.onOpenApiTokens != null) SettingsCard("API tokens", "Keys for scripts and other devices") {
                     SGhost("Manage API tokens", Modifier.fillMaxWidth(), h.onOpenApiTokens)
@@ -502,6 +505,15 @@ private fun DevicesSection(s: SettingsState, h: SettingsHandlers) {
             }
         }
         TextButton(onClick = h.onOpenHub) { Text("Open full Device Hub", color = Brand) }
+    }
+}
+
+/* CONTROL OTHER APPS (phone, 2026-12-02): its own screen holds the allow list, Stop and the activity log. */
+@Composable
+private fun AppControlSection(h: SettingsHandlers) {
+    val open = h.onOpenAppControl ?: return
+    SettingsCard("Control other apps", "Let Ghost Browser open and use the apps you allow, like you would, and see everything it did") {
+        SPrimary("Open: allowed apps, Stop, activity", Modifier.fillMaxWidth(), open)
     }
 }
 

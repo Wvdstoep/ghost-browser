@@ -1645,6 +1645,8 @@ const sessionRing = require('./sessionRing').createSessionRing({
   log,
 });
 const ringOwners = (req) => [req.client && req.client.owner, consoleOwner()];
+/* APP CONTROL (appControl.js, 2026-12-02): the owner's phone drives its other Android apps; POST /v1/apps/:op. */
+require('./appControl').mountAppControl(app, authed, { deviceHub, owners: (req) => ringOwners(req), log });
 /*
  * WHICH DEVICE MAY RUN THIS SESSION: the caller's own online devices with a home connection (or, for an
  * organ or platform-tool key, the install's when they all belong to one person — pickDevice's rule), that

@@ -5,4 +5,7 @@
     <string name="widget_search_description">Open Ghost Browser and search the web</string>
     <string name="widget_watchers_description">See your latest watcher summary and open Watchers</string>
     <string name="widget_range_scan_description">See live range scan progress and matches; start, pause, stop, or configure the scan</string>
+    <string name="a11y_label">Ghost Browser: control other apps</string>
+    <string name="a11y_summary">Lets Ghost Browser open and use the apps you allow, like you would</string>
+    <string name="a11y_description">Ghost Browser uses this to open the apps you switched on in Ghost Browser (Settings, Control other apps), read what is on their screen, tap, type, scroll and take screenshots for you, when your AI asks it to through your Ghost Browser connector. Only apps on your allow list are touched. While it acts, a notification shows which app it is using, with a Stop button, and every action is listed in the activity log in the app.</string>
 </resources>
