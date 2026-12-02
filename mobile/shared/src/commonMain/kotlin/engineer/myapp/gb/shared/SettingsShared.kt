@@ -173,6 +173,8 @@ fun SettingsScreenShared(
     h: SettingsHandlers,
     onClose: (() -> Unit)? = null,
     topInset: Modifier = Modifier,
+    /* A device's own cards under Browser (the phone's page translation); null elsewhere. */
+    browserExtra: (@Composable () -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     LaunchedEffect(Unit) { h.aiModel.onLoad() }
@@ -217,7 +219,7 @@ fun SettingsScreenShared(
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             sections.forEach { section -> SettingsDestination(section, selected == section, rail = true) { selected = section } }
                         }
-                        SettingsCategory(selected, state, model, h, wide = true, modifier = Modifier.weight(1f))
+                        SettingsCategory(selected, state, model, h, wide = true, modifier = Modifier.weight(1f), browserExtra = browserExtra)
                     }
                 } else {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -225,7 +227,7 @@ fun SettingsScreenShared(
                         sections.forEach { section -> SettingsDestination(section, selected == section) { selected = section } }
                     }
                     Spacer(Modifier.height(10.dp))
-                    SettingsCategory(selected, state, model, h, wide = false, modifier = Modifier.weight(1f))
+                    SettingsCategory(selected, state, model, h, wide = false, modifier = Modifier.weight(1f), browserExtra = browserExtra)
                 }
             }
         }
@@ -245,7 +247,7 @@ private fun SettingsDestination(label: String, active: Boolean, rail: Boolean = 
 
 @Composable
 private fun SettingsCategory(section: String, state: SettingsState, model: AiModelUi, h: SettingsHandlers,
-    wide: Boolean, modifier: Modifier) {
+    wide: Boolean, modifier: Modifier, browserExtra: (@Composable () -> Unit)? = null) {
     val cs = MaterialTheme.colorScheme
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -268,7 +270,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppearanceSection(state, h); DownloadsSection(h)
                 }
-                Column(Modifier.weight(1f)) { NetworkSection(state, h) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { NetworkSection(state, h); browserExtra?.invoke() }
             }
             "Profiles & devices" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) { ProfilesSection(state, h) }
@@ -285,7 +287,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
                 }
             }
             "AI & training" -> { ModelSection(model, h.aiModel, state.local.value, h); TrainingSection(state, h) }
-            "Browser" -> { AppearanceSection(state, h); NetworkSection(state, h); DownloadsSection(h) }
+            "Browser" -> { AppearanceSection(state, h); browserExtra?.invoke(); NetworkSection(state, h); DownloadsSection(h) }
             "Profiles & devices" -> { ProfilesSection(state, h); DevicesSection(state, h) }
             "Activity" -> ActivitySection(state, h)
         }

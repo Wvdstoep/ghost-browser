@@ -11,8 +11,8 @@ android {
         applicationId = "engineer.myapp.gbmobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 122
-        versionName = "1.02"
+        versionCode = 123
+        versionName = "1.03"
     }
 
     buildTypes {
@@ -41,6 +41,9 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.mediapipe:tasks-genai:0.10.24")   // on-device Gemma (LLM Inference)
+    // --- whole-page translation ON THE PHONE (owner 2026-12-02): page text never leaves the device ---
+    implementation("com.google.mlkit:translate:17.0.3")      // offline translation, ~30 MB pack per language
+    implementation("com.google.mlkit:language-id:17.0.6")    // which language a page is in (bundled model)
     // --- self-hosted device presence watchdog (no third-party push): revive the ring service via the OS job scheduler ---
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     // --- the recording player: Media3/ExoPlayer plays the live HLS playlist and the seekable mp4, with real errors ---

@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private inner class TabHandle(var url: String, var title: String, var profile: String, var desktop: Boolean = false) {
         var web: WebView? = null
         var thumb: Bitmap? = null   // last snapshot for the tab grid
+        val tr = TabTranslation()   // whole-page translation state of this tab (ML Kit, on the phone)
     }
     private val tabs = mutableListOf<TabHandle>()
     private var activeTab = -1
@@ -178,6 +179,10 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private lateinit var webHolder: android.widget.FrameLayout
     private var appHost: ComposeView? = null
     private val shellUi = engineer.myapp.gbmobile.ui.ShellUi()
+    /* Whole-page translation of the person's own tabs (never the ring's hidden browsers or ServiceBrowser). */
+    private val translator by lazy {
+        PageTranslator(this, shellUi.translate, { t -> tabs.getOrNull(activeTab)?.tr === t }, { vm.log(it) })
+    }
 
     private val fetchWaiters = java.util.concurrent.ConcurrentHashMap<String, CountDownLatch>()
     private val fetchResults = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -380,6 +385,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         refreshHistory(h.profile)
         shellUi.screen.value = "browser"
         updateTabCount()
+        translator.publish(h.tr)
     }
 
     /** NARROW SCREENS (the Fold's closed cover is ~317dp wide): mobile sites lay out for 360 CSS px and
@@ -408,6 +414,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun closeTab(i: Int) {
         if (i < 0 || i >= tabs.size) return
         val h = tabs[i]
+        h.tr.gen++; h.tr.web = null   // stops any translation work for the closed tab
         try { h.web?.let { (it.parent as? ViewGroup)?.removeView(it); it.destroy() } } catch (e: Exception) {}
         tabs.removeAt(i)
         if (tabs.isEmpty()) { activeTab = -1; newTab(HOME); return }
@@ -548,6 +555,10 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 startedWeb = view; startedAt = System.currentTimeMillis()
                 h.url = url ?: h.url
                 if (isActive(h)) { lastUrl = h.url; shellUi.url.value = if (h.url == HOME) "" else h.url }
+                if (view != null && h in tabs) translator.onPageStarted(h.tr, view, url)
+            }
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                if (view != null && !isReload && h in tabs) translator.onSpaNavigation(h.tr, view, url)
             }
             override fun onPageFinished(view: WebView?, url: String?) {
                 h.url = url ?: h.url
@@ -558,6 +569,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 syncTabs()
                 try { syncLoginForTab(h, h.url) } catch (e: Exception) { vm.log("! login sync: ${e.message}") }
                 refreshRingCaps()
+                if (view != null && h in tabs) translator.onPageFinished(h.tr, view, h.url)
             }
         }
         w.webChromeClient = object : WebChromeClient() {
@@ -3102,6 +3114,8 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         onReload = { if (this::web.isInitialized) web.reload() },
         onShare = { doShare() },
         onToggleDesktop = { toggleDesktop(); shellUi.desktopMode.value = tabs.getOrNull(activeTab)?.desktop == true },
+        translate = translator.actionsFor { tabs.getOrNull(activeTab)?.tr },
+        onTranslatePage = { tabs.getOrNull(activeTab)?.let { translator.translatePage(it.tr) } },
         onFindInPage = { try { if (this::web.isInitialized) web.showFindDialog(null, true) } catch (e: Exception) { vm.log("! find in page unavailable") } },
         onOpenHub = { openDeviceHub() },
         onRefreshHub = { if (vm.clusterUrl.trim().isNotEmpty()) apiCall("GET", "/v1/device/list", null, "run_devices") },
@@ -4664,6 +4678,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
 
     override fun onDestroy() {
         if (live === this) live = null
+        try { translator.close() } catch (e: Exception) {}
         rangeScanner.close()
         if (fullscreenView != null) hideFullscreenView()
         agentStop = true

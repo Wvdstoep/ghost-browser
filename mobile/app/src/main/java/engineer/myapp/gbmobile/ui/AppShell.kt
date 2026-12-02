@@ -127,6 +127,8 @@ class ShellUi {
     /* The address bar slides away while a page is scrolled down. Fed by the WebView's
        own scroll reports; see ChromeScroll for why it is direction-with-a-threshold and not position. */
     val chrome = engineer.myapp.gb.shared.ChromeScroll()
+    /* The translate bar of the visible tab, and the Translate settings card. */
+    val translate = TranslateBarUi()
 }
 
 class ShellActions(
@@ -174,6 +176,8 @@ class ShellActions(
     val onShare: () -> Unit,
     val onToggleDesktop: () -> Unit,
     val onFindInPage: () -> Unit,
+    val translate: TranslateActions = TranslateActions(),
+    val onTranslatePage: () -> Unit = {},
     val onOpenHub: () -> Unit,
     val onRefreshHub: () -> Unit,
     /* Defaulted, so adding the pipeline page did not force every construction site to be touched. */
@@ -426,6 +430,9 @@ fun AppShell(shell: ShellUi, act: ShellActions, webHolder: FrameLayout, settings
                     )
                 }
             }
+            /* Chrome's translate bar sits at the foot of the page it is about, and the page gets
+               shorter for it: an overlay hid the page's own bottom buttons (onet's consent, 2026-12-02). */
+            if (screen == "browser" && shell.url.value.isNotBlank()) TranslateBar(shell.translate, act.translate)
             /*
              * WHAT THE RING IS DOING, WHEREVER IT IS DOING IT.
              *
@@ -642,6 +649,7 @@ private fun OverflowMenu(shell: ShellUi, act: ShellActions) {
                 MenuRow(Icons.Default.Layers, "Tabs") { act.onCloseMenu(); act.onOpenSwitcher() }
                 MenuDivider()
                 MenuRow(Icons.Default.Search, "Find in page") { act.onCloseMenu(); act.onFindInPage() }
+                MenuRow(Icons.Default.Translate, "Translate page") { act.onCloseMenu(); act.onTranslatePage() }
                 MenuRowToggle(Icons.Default.DesktopWindows, "Desktop site", shell.desktopMode.value) { act.onCloseMenu(); act.onToggleDesktop() }
                 MenuDivider()
                 MenuRow(Icons.Default.Public, "Browser") { act.onCloseMenu(); act.onNav("browser") }
@@ -895,5 +903,6 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
             onAllowOverlay = sa.onAllowOverlay, onAllowBattery = sa.onAllowBattery,
         )
     }
-    engineer.myapp.gb.shared.SettingsScreenShared(st, shell.aiModel, handlers, onClose = onClose)
+    engineer.myapp.gb.shared.SettingsScreenShared(st, shell.aiModel, handlers, onClose = onClose,
+        browserExtra = { TranslateSettingsCard(shell.translate, act.translate) })
 }
