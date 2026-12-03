@@ -208,6 +208,21 @@ const ROUTINE_PROMPT = [
   '6. ALWAYS finish with wake_report(runId, summary, outcome): a summary in plain words that fits a phone screen. A run without a report stays open on the owner\'s phone.',
 ].join('\n');
 
+/*
+ * The steps the phone's Routines tab shows (it falls back to its own list without them). Written against claude.ai's
+ * real screens of 2026-12-03, recording the explainer video: there is no "New routine" button and no Triggers or
+ * Connectors section on the form; it is New task → Set up manually, Trigger → API, Advanced settings → Connectors,
+ * the token appears once after Create, and the Fire URL is "Copy fire URL" on the routine's page.
+ */
+const ROUTINE_STEPS = [
+  'Copy the routine\'s instructions (below).',
+  'Open claude.ai/code/routines, tap New task → Set up manually, and give it a name (e.g. "Wake Claude").',
+  'Paste the instructions into Instructions.',
+  'Trigger: choose API.',
+  'Advanced settings → Connectors: keep the connector of your my-app.engineer account (it carries your Ghost Browser); remove the ones this routine does not need.',
+  'Create. Copy the API token it shows (only once), then on the routine\'s page tap the copy button next to API (Copy fire URL). Paste both in step 2.',
+];
+
 function createWake({
   deviceHub, owners = () => [], log = console, dir, secret,
   now = () => Date.now(), fetchImpl = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -772,7 +787,7 @@ function mountWake(app, authed, { ownerOnly = (_q, _s, n) => n(), interval = tru
   }).catch((e) => res.status(e.status || 500).json({ error: e.message, ...(e.extra || {}) }));
   const own = [authed, ownerOnly];
 
-  app.get('/v1/wake/routine-prompt', ...own, (_req, res) => res.json({ prompt: ROUTINE_PROMPT }));
+  app.get('/v1/wake/routine-prompt', ...own, (_req, res) => res.json({ prompt: ROUTINE_PROMPT, steps: ROUTINE_STEPS }));
   app.get('/v1/wake/routines', ...own, (_req, res) => res.json({ routines: w.routines() }));
   app.post('/v1/wake/routines', ...own, (req, res) => send(res, () => w.addRoutine(req.body)));
   app.patch('/v1/wake/routines/:id', ...own, (req, res) => send(res, () => w.patchRoutine(String(req.params.id), req.body)));
@@ -809,4 +824,4 @@ function mountWake(app, authed, { ownerOnly = (_q, _s, n) => n(), interval = tru
   return w;
 }
 
-module.exports = { createWake, mountWake, sealSecret, seal, unseal, checkFireUrl, cleanRule, cleanNotification, matchRule, inQuiet, ROUTINE_PROMPT, MODE_TEXT, NONE, FEATURE };
+module.exports = { createWake, mountWake, sealSecret, seal, unseal, checkFireUrl, cleanRule, cleanNotification, matchRule, inQuiet, ROUTINE_PROMPT, ROUTINE_STEPS, MODE_TEXT, NONE, FEATURE };

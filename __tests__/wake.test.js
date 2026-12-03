@@ -549,6 +549,12 @@ describe('HTTP: owner routes and the phone through the real device hub', () => {
     expect((await j('POST', '/v1/wake/rules', { name: 'x', apps: ['a.b'] }, { 'x-console': 'no' })).status).toBe(403);
     const prompt = await j('GET', '/v1/wake/routine-prompt');
     expect(prompt.body.prompt).toBe(wk.ROUTINE_PROMPT);
+    // the phone shows these steps: they name claude.ai's real controls (2026-12-03: the app's own list said
+    // "New routine" and "Under Triggers", which claude.ai does not have)
+    expect(prompt.body.steps).toEqual(wk.ROUTINE_STEPS);
+    const steps = prompt.body.steps.join('\n');
+    for (const words of ['New task', 'Set up manually', 'API', 'Advanced settings', 'Connectors', 'Copy fire URL', 'only once']) expect(steps).toContain(words);
+    expect(steps).not.toContain('New routine');
     const bad = await j('POST', '/v1/wake/routines', { name: 'r', fireUrl: 'https://evil.example/fire', token: TOKEN });
     expect(bad.status).toBe(400);
     const rt = await j('POST', '/v1/wake/routines', { name: 'Phone', fireUrl: FIRE, token: TOKEN });
