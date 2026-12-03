@@ -3876,6 +3876,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
 
     private fun buildSettingsActions() = engineer.myapp.gbmobile.ui.SettingsActions(
         onOpenAppControl = { try { startActivity(Intent(this, AppControlActivity::class.java)) } catch (e: Exception) {} },
+        onOpenWakeClaude = { try { startActivity(Intent(this, WakeClaudeActivity::class.java)) } catch (e: Exception) {} },
         onAllowOverlay = { requestOverlayPermission() },
         onAllowBattery = { requestBatteryExemption() },
         onSaveClusterUrl = { vm.clusterUrl = it.trim(); settingsUi.clusterUrl = vm.clusterUrl },

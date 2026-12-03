@@ -272,7 +272,8 @@ describe('the app_* MCP tools', () => {
   afterAll(() => new Promise((resolve) => http.close(resolve)));
 
   it('are listed with honest annotations and descriptions written for a model', () => {
-    const byName = Object.fromEntries(mcp.tools.filter((t) => t.name.startsWith('app_')).map((t) => [t.name, t]));
+    // app_notifications / app_notification_reply belong to Wake Claude (wake.js, wake.test.js)
+    const byName = Object.fromEntries(mcp.tools.filter((t) => t.name.startsWith('app_') && !t.name.startsWith('app_notification')).map((t) => [t.name, t]));
     expect(Object.keys(byName).sort()).toEqual(['app_key', 'app_list', 'app_open', 'app_read', 'app_screenshot', 'app_scroll', 'app_status', 'app_swipe', 'app_tap', 'app_type', 'app_wait_for', 'app_window'].sort());
     for (const n of ['app_status', 'app_list', 'app_read', 'app_screenshot', 'app_wait_for']) expect(byName[n].annotations.readOnlyHint).toBe(true);
     for (const n of ['app_tap', 'app_type', 'app_swipe', 'app_key']) expect(byName[n].annotations.destructiveHint).toBe(true);

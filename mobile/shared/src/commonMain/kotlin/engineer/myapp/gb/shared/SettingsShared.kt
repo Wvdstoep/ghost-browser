@@ -114,6 +114,8 @@ class SettingsHandlers(
     val onAllowBattery: (() -> Unit)? = null,
     /* The phone: Ghost Browser controls the apps the owner allows (allow list, Stop, activity). Null hides it. */
     val onOpenAppControl: (() -> Unit)? = null,
+    /* The phone: Wake Claude, notifications of the apps the owner picks wake her Claude routine. Null hides it. */
+    val onOpenWakeClaude: (() -> Unit)? = null,
 )
 
 /**
@@ -256,7 +258,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
         Text(section, color = cs.onSurface, style = MaterialTheme.typography.titleLarge)
         if (wide) when (section) {
             "Account" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AccountSection(state, h); AppControlSection(h); BackgroundSection(state, h) }
+                Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AccountSection(state, h); AppControlSection(h); WakeClaudeSection(h); BackgroundSection(state, h) }
                 if (h.onOpenApiTokens != null) Column(Modifier.weight(1f)) {
                     SettingsCard("API tokens", "Keys for scripts and other devices") {
                         SGhost("Manage API tokens", Modifier.fillMaxWidth(), h.onOpenApiTokens)
@@ -283,6 +285,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
             "Account" -> {
                 AccountSection(state, h)
                 AppControlSection(h)
+                WakeClaudeSection(h)
                 BackgroundSection(state, h)
                 if (h.onOpenApiTokens != null) SettingsCard("API tokens", "Keys for scripts and other devices") {
                     SGhost("Manage API tokens", Modifier.fillMaxWidth(), h.onOpenApiTokens)
@@ -514,6 +517,15 @@ private fun AppControlSection(h: SettingsHandlers) {
     val open = h.onOpenAppControl ?: return
     SettingsCard("Control other apps", "Let Ghost Browser open and use the apps you allow, like you would, and see everything it did") {
         SPrimary("Open: allowed apps, Stop, activity", Modifier.fillMaxWidth(), open)
+    }
+}
+
+/* WAKE CLAUDE (phone, 2026-12-03): setup, rules, routines and runs on a screen of its own. */
+@Composable
+private fun WakeClaudeSection(h: SettingsHandlers) {
+    val open = h.onOpenWakeClaude ?: return
+    SettingsCard("Wake Claude", "When a message arrives in an app you pick (WhatsApp, any app), Claude reads it and answers, the way you decide") {
+        SPrimary("Open: setup, rules, routines, runs", Modifier.fillMaxWidth(), open)
     }
 }
 

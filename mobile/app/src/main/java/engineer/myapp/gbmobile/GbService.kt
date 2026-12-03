@@ -93,10 +93,10 @@ class GbService : Service() {
         val txt = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         return code to txt
     }
-    private fun caps(): org.json.JSONObject = AppCommands.addCapsFeature(try { org.json.JSONObject(sp.getString("ringCaps", null) ?: "") } catch (e: Exception) {
+    private fun caps(): org.json.JSONObject = NotifCommands.addCapsFeature(AppCommands.addCapsFeature(try { org.json.JSONObject(sp.getString("ringCaps", null) ?: "") } catch (e: Exception) {
         org.json.JSONObject().put("platform", "android").put("mobileApp", true).put("model", false).put("realIp", true)
             .put("profiles", org.json.JSONArray().put("default")).put("features", org.json.JSONArray().put("native_tap"))
-    })
+    }))
 
     /** Commands for the default browser run in the service's own window; logged-in profiles and anything
      *  else run in the app (reopened in the background when it is not open). */
@@ -104,6 +104,8 @@ class GbService : Service() {
         if (path == "/v1/notify") return notifyOwner(body)
         // Control other apps (2026-12-02): no WebView and no profile, the accessibility service does it.
         if (path.startsWith(AppCommands.PREFIX)) return AppCommands.handle(applicationContext, path, body)
+        // Wake Claude (2026-12-03): the notifications of the apps the owner picked; no WebView, no profile either.
+        if (path.startsWith(NotifCommands.PREFIX)) return NotifCommands.handle(applicationContext, path, body)
         /* Only a profile this phone has and shares with the cluster ("default" or synced), in the store
            behind that name. A name it does not have used to get a fresh, empty store: the AliExpress pages
            of 2026-11-01 all showed the login screen though the owner had signed in. Now the cluster is told

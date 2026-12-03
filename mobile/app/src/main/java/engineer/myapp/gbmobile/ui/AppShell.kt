@@ -902,6 +902,7 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
             onSetUseLocal = sa.onSetUseLocal, onSelectLocalModel = sa.onSelectModelIndex, onDownloadLocalModel = sa.onDownloadModel,
             onAllowOverlay = sa.onAllowOverlay, onAllowBattery = sa.onAllowBattery,
             onOpenAppControl = sa.onOpenAppControl,
+            onOpenWakeClaude = sa.onOpenWakeClaude,
         )
     }
     engineer.myapp.gb.shared.SettingsScreenShared(st, shell.aiModel, handlers, onClose = onClose,

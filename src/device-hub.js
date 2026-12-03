@@ -189,6 +189,39 @@ function mountDeviceHub(app, authed) {
     res.json({ ok: true });
   });
 
+  /*
+   * EVENTS FROM THE DEVICE (2026-12-03, Wake Claude: wake.js). The phone tells the server something happened
+   * on it — a notification arrived, the owner decided a proposed reply — instead of answering a command.
+   *
+   *   POST /v1/device/event { deviceId, type, data }   behind `authed`, like register/poll/result
+   *
+   * The device must be REGISTERED, and registered by the SAME login that sends the event (the owner the
+   * device was registered under === the caller's owner), so one account's key can never put events into
+   * another person's phone. type: lowercase words with dots (e.g. "notification", "proposal.decided");
+   * data: an object. Every listener (onEvent) is given { deviceId, name, owner, type, data }; their answers
+   * are merged into the reply. A listener's refusal (an Error with .status) is answered with that status.
+   */
+  const eventListeners = [];
+  app.post("/v1/device/event", authed, async (req, res) => {
+    const b = req.body || {};
+    const id = String(b.deviceId || "").trim();
+    const d = dev(id);
+    if (!id || !d) return res.status(404).json({ error: "register first" });
+    if (d.owner !== ownerOf(req)) return res.status(403).json({ error: "this device was registered by another login" });
+    const type = String(b.type || "");
+    if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(type)) return res.status(400).json({ error: "type must be an event name like notification" });
+    if (!b.data || typeof b.data !== "object" || Array.isArray(b.data)) return res.status(400).json({ error: "data must be an object" });
+    d.lastSeen = Date.now();
+    let handled = false; const out = {};
+    try {
+      for (const fn of eventListeners) {
+        const r = await fn({ deviceId: id, name: d.name, owner: d.owner, type, data: b.data });
+        if (r !== undefined) { handled = true; if (r && typeof r === "object") Object.assign(out, r); }
+      }
+    } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
+    res.json({ ok: true, handled, ...out });
+  });
+
   // The device streams its activity-log lines here (one {line} or many {lines:[]}).
   /*
    * WHAT THE RING IS WORKING ON, ACROSS EVERY DEVICE.
@@ -376,6 +409,8 @@ function mountDeviceHub(app, authed) {
      * second time. The log was already here and only reachable over HTTP.
      */
     ringWork,
+    /* Listen to POST /v1/device/event (wake.js): fn({deviceId, name, owner, type, data}) → an answer object, or undefined when not its type. */
+    onEvent: (fn) => { if (typeof fn === 'function') eventListeners.push(fn); },
     /* A line in a device's own activity log from the server side (app control, appControl.js): the owner sees on the
        Device Hub what was done on their phone, next to what the phone itself reported. */
     note: (deviceId, line) => pushLog(devices.get(String(deviceId || '')), line),

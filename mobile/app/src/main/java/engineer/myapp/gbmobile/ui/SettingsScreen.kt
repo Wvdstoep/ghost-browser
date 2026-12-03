@@ -96,6 +96,8 @@ class SettingsActions(
     val onAllowBattery: () -> Unit = {},
     /* Control other apps (2026-12-02): the allow list, Stop and the activity log, on a screen of its own. */
     val onOpenAppControl: () -> Unit = {},
+    /* Wake Claude (2026-12-03): notifications of the apps the owner picks wake her Claude routine. */
+    val onOpenWakeClaude: () -> Unit = {},
 )
 
 @Composable

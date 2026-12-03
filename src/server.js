@@ -1647,6 +1647,12 @@ const sessionRing = require('./sessionRing').createSessionRing({
 const ringOwners = (req) => [req.client && req.client.owner, consoleOwner()];
 /* APP CONTROL (appControl.js, 2026-12-02): the owner's phone drives its other Android apps; POST /v1/apps/:op. */
 require('./appControl').mountAppControl(app, authed, { deviceHub, owners: (req) => ringOwners(req), log });
+/* WAKE CLAUDE (wake.js, 2026-12-03): a notification on the owner's phone wakes the owner's claude.ai routine, by the owner's
+   rules; this install's own rules, routines (sealed) and runs live on its volume. /v1/wake/*, events via /v1/device/event. */
+try {
+  const wakeDir = require('path').join(process.env.PROFILE_DIR || '/profiles', 'wake');
+  require('./wake').mountWake(app, authed, { ownerOnly, deviceHub, owners: (req) => ringOwners(req), log, dir: wakeDir, secret: require('./wake').sealSecret(wakeDir) });
+} catch (e) { log.warn(`[wake] not started: ${e.message}`); }
 /*
  * WHICH DEVICE MAY RUN THIS SESSION: the caller's own online devices with a home connection (or, for an
  * organ or platform-tool key, the install's when they all belong to one person — pickDevice's rule), that
