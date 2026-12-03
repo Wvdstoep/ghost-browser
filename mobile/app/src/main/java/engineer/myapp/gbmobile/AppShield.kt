@@ -27,16 +27,16 @@ import java.util.concurrent.TimeUnit
  * The SHIELD (owner 2026-12-02: "non-interactive for me so I can't screw up Claude working on it"). While Ghost
  * Browser controls an app in split or float mode, an accessibility overlay (TYPE_ACCESSIBILITY_OVERLAY: no extra
  * permission) lies exactly over that app's window and swallows the owner's touches there; her own app stays
- * fully usable. Transparent, a thin green border, "Ghost Browser is working here", a drag handle (float only:
- * moves the window, a corner grip resizes it) and "Take over" (away until the next command).
+ * fully usable. Transparent, a thin green border, "Ghost Browser is working here", Move (float only: lets go for a
+ * moment so the owner moves or resizes the real window by its own handle) and "Take over" (away until the next command).
  *
  * Ghost Browser's own finger gestures go through it: [passThrough] makes it untouchable for the gesture.
  * Node actions (click, set text, scroll) never touch the screen, so the shield does not matter to them.
  */
 class AppShield(private val svc: AccessibilityService) {
     interface Listener {
-        /** The owner dragged the window (handle) or its size (grip) to [r]; place the window there. */
-        fun onOwnerPlaced(r: IRect)
+        /** The owner pressed Move: let go for a moment so she moves or resizes the real window herself. */
+        fun onOwnerMove()
         fun onTakeOver()
     }
 
@@ -46,9 +46,10 @@ class AppShield(private val svc: AccessibilityService) {
     private var root: FrameLayout? = null
     private var lp: WindowManager.LayoutParams? = null
     private var handleBar: View? = null
-    private var grip: View? = null
+    private var moveLabel: TextView? = null
     @Volatile var bounds: IRect? = null; private set
     @Volatile var showing = false; private set
+    @Volatile var moving = false; private set
     @Volatile private var movable = false
 
     private val green = Color.parseColor("#3FB950")
@@ -61,15 +62,15 @@ class AppShield(private val svc: AccessibilityService) {
         done.await(2, TimeUnit.SECONDS)
     }
 
-    /** Over [r] (screen pixels). [canMove]: show the drag handle and the resize grip (float mode). */
+    /** Over [r] (screen pixels). [canMove]: show Move (float mode). */
     fun show(r: IRect, canMove: Boolean) = onMain {
         movable = canMove
         if (root == null) build()
         val p = lp!!
         p.x = r.l; p.y = r.t; p.width = r.w; p.height = r.h
-        p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        handleBar?.visibility = if (canMove) View.VISIBLE else View.GONE
-        grip?.visibility = if (canMove) View.VISIBLE else View.GONE
+        // while the owner moves the window herself it stays untouchable; it only follows
+        p.flags = if (moving) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        handleBar?.visibility = if (canMove && !moving) View.VISIBLE else View.GONE
         root!!.visibility = View.VISIBLE
         try {
             if (!showing) { wm.addView(root, p); showing = true } else wm.updateViewLayout(root, p)
@@ -87,7 +88,8 @@ class AppShield(private val svc: AccessibilityService) {
         if (!showing) return
         onMain {
             val p = lp ?: return@onMain
-            p.flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            // stays untouchable after GB's gesture while the owner is moving the window herself
+            p.flags = if (on || moving) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             try { wm.updateViewLayout(root, p) } catch (e: Exception) {}
         }
         Thread.sleep(80)   // the input dispatcher takes a frame to see the new flag
@@ -146,43 +148,26 @@ class AppShield(private val svc: AccessibilityService) {
         f.addView(col, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(m, m, m, 0) })
         take.setOnClickListener { listener?.onTakeOver() }
 
-        // drag the handle: the shield follows the finger, the window is placed where it is let go
-        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var ow = 0; var oh = 0
-        handle.setOnTouchListener { _, e ->
-            val p = lp!!
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = p.x; oy = p.y }
-                MotionEvent.ACTION_MOVE -> { p.x = ox + (e.rawX - sx).toInt(); p.y = oy + (e.rawY - sy).toInt(); try { wm.updateViewLayout(f, p) } catch (x: Exception) {} }
-                MotionEvent.ACTION_UP -> listener?.onOwnerPlaced(IRect.xywh(p.x, p.y, p.width, p.height))
-            }
-            true
-        }
+        /*
+         * MOVE = LET GO FOR A MOMENT (owner, 2026-12-03, Galaxy Z Fold3): dragging our own handle moved the shield,
+         * and the floating window stayed where it was — One UI does not let another app move its pop-up window.
+         * So the shield never fakes a move: Move makes it untouchable for MOVE_MS, the owner drags or resizes the
+         * REAL window by its own handle and edges, the shield follows the window (follow(), on every window change),
+         * and locks again over the new place.
+         */
+        handle.setOnClickListener { listener?.onOwnerMove() }
         handleBar = handle
-
-        // the corner grip resizes
-        val g = object : View(ctx) {
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = green; strokeWidth = dp(3f); strokeCap = Paint.Cap.ROUND }
-            override fun onDraw(c: Canvas) {
-                val w = width.toFloat(); val h = height.toFloat(); val s = dp(8f)
-                for (k in 1..3) c.drawLine(w - s * k, h - dp(5f), w - dp(5f), h - s * k, paint)
-            }
-        }
-        g.setOnTouchListener { _, e ->
-            val p = lp!!
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ow = p.width; oh = p.height }
-                MotionEvent.ACTION_MOVE -> {
-                    p.width = (ow + (e.rawX - sx).toInt()).coerceAtLeast(dp(160f).toInt())
-                    p.height = (oh + (e.rawY - sy).toInt()).coerceAtLeast(dp(160f).toInt())
-                    try { wm.updateViewLayout(f, p) } catch (x: Exception) {}
-                }
-                MotionEvent.ACTION_UP -> listener?.onOwnerPlaced(IRect.xywh(p.x, p.y, p.width, p.height))
-            }
-            true
-        }
-        val gs = dp(40f).toInt()
-        f.addView(g, FrameLayout.LayoutParams(gs, gs, Gravity.BOTTOM or Gravity.END))
-        grip = g
+        moveLabel = label
         root = f
+    }
+
+    /** Untouchable while the owner moves or resizes the real window herself; the label says so. */
+    fun moving(on: Boolean) = onMain {
+        moving = on
+        moveLabel?.text = if (on) "Move or resize the window by its own handle now" else "Ghost Browser is working here"
+        handleBar?.visibility = if (on) View.GONE else if (movable) View.VISIBLE else View.GONE
+        val p = lp ?: return@onMain
+        p.flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (showing) try { wm.updateViewLayout(root, p) } catch (e: Exception) {}
     }
 }

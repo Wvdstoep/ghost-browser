@@ -103,6 +103,9 @@ class AppWindowControl(private val svc: GbAccessibilityService) : AppShield.List
 
     companion object {
         const val IDLE_MS = 90_000L
+        /** How long Move lets go, and how often the shield checks where its window is. */
+        const val MOVE_MS = 10_000L
+        const val TRACK_MS = 250L
         /** ActivityOptions' windowing mode key (ActivityOptions.KEY_LAUNCH_WINDOWING_MODE, hidden setter). */
         private const val KEY_WINDOWING_MODE = "android.activity.windowingMode"
         private const val WINDOWING_MODE_FREEFORM = 5
@@ -371,19 +374,37 @@ class AppWindowControl(private val svc: GbAccessibilityService) : AppShield.List
             !AppControlState.stopped(svc) && r.area < screen().area * 0.85   // never over a full-screen app
         // never over the status bar or the navigation bar: the owner's home / back gestures stay hers
         val sr = r.intersect(area())
-        if (want && !sr.isEmpty && (!shield.showing || shield.bounds != sr)) shield.show(sr, s.mode == WinMode.FLOAT && AppWindowPrefs.canMoveGuess(svc))
-        else if (!want && shield.showing) shield.hide()
+        if (want && !sr.isEmpty && (!shield.showing || shield.bounds != sr)) shield.show(sr, s.mode == WinMode.FLOAT)
+        else if (!want && shield.showing && !shield.moving) shield.hide()
+        if (shield.showing && !tracking) { tracking = true; main.postDelayed(track, TRACK_MS) }
     }
 
     override fun onTakeOver() { takenOver = true; shield.hide(); AppControlState.log(svc, session?.pkg ?: "", "window", "the owner took over", null) }
 
-    override fun onOwnerPlaced(r: IRect) {
-        Thread {
-            val s = session ?: return@Thread
-            val res = place(s, AppWindowRules.clamp(r, area(), floor()))
-            AppControlState.log(svc, s.pkg, "window", "moved by the owner", if (res.moved) null else res.why)
-            main.post { follow() }
-        }.start()
+    /** Move: the shield lets go for MOVE_MS so the owner moves/resizes the real window by its own handle and edges. */
+    override fun onOwnerMove() {
+        shield.moving(true)
+        AppControlState.log(svc, session?.pkg ?: "", "window", "the owner is moving the window", null)
+        main.removeCallbacks(endMove); main.postDelayed(endMove, MOVE_MS)
+    }
+    private val endMove = Runnable {
+        shield.moving(false)
+        session?.let { s -> windowOf(s.pkg)?.let { w -> AppWindowPrefs.saveBounds(svc, s.pkg, rectOf(w), area()) } }
+        follow()
+    }
+
+    /*
+     * THE SHIELD STAYS ON ITS WINDOW (owner, 2026-12-03, Z Fold3): she dragged the pop-up window by One UI's own bar
+     * and the shield stayed behind: One UI sends no window-changed event when a pop-up window moves. So while the
+     * shield is up, the window's place is also read a few times a second, and the shield follows it.
+     */
+    @Volatile private var tracking = false
+    private val track = object : Runnable {
+        override fun run() {
+            if (!shield.showing || session == null) { tracking = false; return }
+            follow()
+            main.postDelayed(this, TRACK_MS)
+        }
     }
 
     /**
