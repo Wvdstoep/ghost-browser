@@ -45,6 +45,7 @@ object AppControlState {
     fun setStopped(ctx: Context, on: Boolean) {
         sp(ctx).edit().putBoolean("stopped", on).apply()
         log(ctx, "", if (on) "stop" else "resume", if (on) "stopped by the owner" else "resumed by the owner", null)
+        if (on) GbAccessibilityService.instance?.win?.let { w -> Thread { try { w.follow() } catch (e: Exception) {} }.start() }   // the shield goes
         AppControlNotice.onStopChanged(ctx, on)
         GbAccessibilityService.instance?.wakeWaiters()
     }
@@ -215,8 +216,11 @@ object AppCommands {
         val allowed = AppControlState.allowed(ctx)
         return when (name) {
             "open" -> open(ctx, svc, body, allowed)
-            "key" -> key(ctx, svc, body, allowed)
+            "window" -> window(ctx, svc, body, allowed)
+            "key" -> { svc.win.session?.let { svc.win.ensureVisible(); svc.win.touch() }; key(ctx, svc, body, allowed) }
             "read", "tap", "type", "scroll", "swipe", "screenshot", "wait" -> {
+                // split / float: the controlled app is acted on beside the owner's; back on top if she covered it, shield back on
+                svc.win.session?.let { svc.win.ensureVisible(); svc.win.touch() }
                 val fg = svc.foregroundPkg()
                 val label = InstalledApps.label(ctx, fg)
                 val verb = if (name == "tap" && body.optBoolean("long", false)) "longtap" else name
@@ -243,7 +247,7 @@ object AppCommands {
                 out.remove("_target"); out.remove("_typed")
                 out
             }
-            else -> err("Unknown app command $name. Known: status, list, open, read, tap, type, scroll, swipe, key, screenshot, wait.", "unknown" to true)
+            else -> err("Unknown app command $name. Known: status, list, open, window, read, tap, type, scroll, swipe, key, screenshot, wait.", "unknown" to true)
         }
     }
 
@@ -267,6 +271,12 @@ object AppCommands {
             .put("screenshot", Build.VERSION.SDK_INT >= 30)
             .put("locked", locked(ctx))
             .put("stopped", AppControlState.stopped(ctx))
+            // next to the owner's app (split / float)
+            .put("modes", JSONObject().put("split", AppWindowPrefs.splitVerdict(ctx).check == AppWindowRules.Check.OK)
+                .put("float", AppWindowRules.floatUsable(AppWindowPrefs.floatVerdict(ctx))))
+            .put("defaultMode", AppWindowPrefs.defaultMode(ctx))
+            .put("window", svc?.win?.let { w -> w.session?.let { s -> w.boundsOf(s.pkg)?.let { s.bounds = it } }; w.json() } ?: JSONObject.NULL)
+            .put("shield", svc?.win?.shieldOn() == true)
     }
 
     private fun list(ctx: Context, query: String): JSONObject {
@@ -293,13 +303,102 @@ object AppCommands {
         }
         val launch = ctx.packageManager.getLaunchIntentForPackage(app.pkg)
             ?: return err("${app.label} cannot be started from outside (it has no launcher screen).", "notFound" to true)
+        val modeIn = body.optString("mode", "")
+        if (AppWindowRules.parseMode(modeIn) == null)
+            return err("Unknown mode \"$modeIn\". Modes: auto (the owner's default), split, float, full.", "badRequest" to true)
+        val preset = body.optString("preset", "").ifBlank { null }
+        if (preset != null && preset.lowercase() !in AppWindowRules.PRESETS)
+            return err("Unknown preset \"$preset\". Presets: ${AppWindowRules.PRESETS.joinToString(", ")}.", "badRequest" to true)
+        val split = AppWindowPrefs.splitVerdict(ctx)
+        val fl = AppWindowPrefs.floatVerdict(ctx)
+        val plan = AppWindowRules.plan(modeIn, AppWindowPrefs.defaultMode(ctx), split.check == AppWindowRules.Check.OK, AppWindowRules.floatUsable(fl),
+            splitWhy = "is not supported on this phone", floatWhy = "is not set up on this phone (Ghost Browser: Settings, Control other apps, Setup)")
+        val reasons = plan.skipped.toMutableList()
         AppControlNotice.acting(ctx, app.label, "opening")
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        svc.startActivity(launch)
-        val inFront = svc.waitForeground(app.pkg, 8000)
-        AppControlState.log(ctx, app.pkg, "open", "opened", if (inFront) null else "started, but not in front after 8 s")
-        AppControlNotice.acting(ctx, app.label, "opened")
-        return JSONObject().put("opened", true).put("pkg", app.pkg).put("label", app.label).put("foreground", inFront)
+
+        for (m in plan.order) {
+            when (m) {
+                WinMode.FLOAT -> {
+                    // a place asked for with the open: a preset and/or x, y, w, h (else remembered, else top right)
+                    val area = svc.win.area()
+                    val asked = if (preset != null || body.has("x") || body.has("y") || body.has("w") || body.has("h")) {
+                        val base = AppWindowPrefs.savedBounds(ctx, app.pkg, area) ?: AppWindowRules.defaultBounds(area, svc.win.margin())
+                        AppWindowRules.moveResize(base, optInt(body, "x"), optInt(body, "y"), optInt(body, "w"), optInt(body, "h"), preset, area, svc.win.margin(), svc.win.floor())
+                    } else null
+                    val r = svc.win.openFloat(app, Intent(launch), asked)
+                    if (r.ok) return opened(ctx, app, m, r.bounds, AppWindowRules.fellBack(plan.asked, m, reasons), r.kept)
+                    reasons.add(m to (r.why ?: "did not work"))
+                }
+                WinMode.SPLIT -> {
+                    val r = svc.win.openSplit(app, Intent(launch))
+                    if (r.ok) return opened(ctx, app, m, r.bounds, AppWindowRules.fellBack(plan.asked, m, reasons), r.kept)
+                    reasons.add(m to (r.why ?: "did not work"))
+                }
+                WinMode.FULL -> {
+                    svc.win.full()
+                    val l = Intent(launch).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    svc.startActivity(l, svc.win.fullscreenOptions())
+                    val inFront = svc.waitForeground(app.pkg, 8000)
+                    AppControlState.log(ctx, app.pkg, "open", "opened full screen", if (inFront) null else "started, but not in front after 8 s")
+                    AppControlNotice.acting(ctx, app.label, "opened")
+                    val out = JSONObject().put("opened", true).put("pkg", app.pkg).put("label", app.label).put("foreground", inFront).put("mode", "full")
+                    AppWindowRules.fellBack(plan.asked, m, reasons)?.let { out.put("fellBack", it) }
+                    // measured on stock Android: a floating window that is on the screen stays floating when started again
+                    val b = svc.win.boundsOf(app.pkg)
+                    if (b != null && AppWindowRules.isFloating(b, svc.win.screen()))
+                        out.put("mode", "float").put("bounds", boundsJson(b))
+                            .put("note", "${app.label} was already floating and the phone keeps it floating; it is used where it is")
+                    return out
+                }
+            }
+        }
+        return err("${app.label} could not be opened.", "failed" to true)
+    }
+
+    private fun optInt(b: JSONObject, k: String): Int? = if (b.has(k) && !b.isNull(k)) b.optInt(k) else null
+
+    private fun opened(ctx: Context, app: InstalledApps.App, m: WinMode, b: IRect?, fellBack: String?, kept: Boolean): JSONObject {
+        val how = if (m == WinMode.SPLIT) "opened in split screen" else "opened in a floating window"
+        AppControlState.log(ctx, app.pkg, "open", if (kept) how.replace("opened", "kept") else how, null)
+        AppControlNotice.acting(ctx, app.label, how)
+        val out = JSONObject().put("opened", true).put("pkg", app.pkg).put("label", app.label).put("foreground", true).put("mode", m.wire)
+            .put("bounds", if (b == null) JSONObject.NULL else boundsJson(b))
+        if (kept) out.put("kept", true)
+        fellBack?.let { out.put("fellBack", it) }
+        return out
+    }
+
+    /**
+     * /v1/app/window {x?, y?, w?, h?, preset?}: moves / resizes the floating window and answers where it really is.
+     * With nothing to change it only answers the window's state.
+     */
+    private fun window(ctx: Context, svc: GbAccessibilityService, body: JSONObject, allowed: Set<String>): JSONObject {
+        val s = svc.win.session ?: return err("No app is next to the owner's right now. Open one with app_open and mode float (or split).", "noWindow" to true)
+        if (AppAllowRules.check(s.pkg, allowed) != AppAllowRules.Verdict.OK)
+            return err(AppAllowRules.refusal(AppAllowRules.Verdict.NOT_ALLOWED, s.label, s.pkg), "notAllowed" to true)
+        val preset = body.optString("preset", "").ifBlank { null }
+        if (preset != null && preset.lowercase() !in AppWindowRules.PRESETS)
+            return err("Unknown preset \"$preset\". Presets: ${AppWindowRules.PRESETS.joinToString(", ")}.", "badRequest" to true)
+        val change = preset != null || listOf("x", "y", "w", "h").any { body.has(it) }
+        svc.win.ensureVisible()
+        svc.win.touch()
+        val cur = svc.win.boundsOf(s.pkg)
+            ?: return err("${s.label} is not on the screen any more (it was closed).", "noWindow" to true)
+        if (!change) return JSONObject().put("mode", s.mode.wire).put("pkg", s.pkg).put("label", s.label).put("bounds", boundsJson(cur)).put("shield", svc.win.shieldOn())
+        if (s.mode != WinMode.FLOAT)
+            return err("${s.label} is in split screen; only a floating window can be moved or resized. Open it with mode float for that.", "notFloating" to true, "mode" to s.mode.wire)
+        val area = svc.win.area()
+        val want = AppWindowRules.moveResize(cur, optInt(body, "x"), optInt(body, "y"), optInt(body, "w"), optInt(body, "h"), preset, area, svc.win.margin(), svc.win.floor())
+        val r = svc.win.place(s, want)
+        svc.win.follow()
+        val what = preset?.let { "moved the window to the ${it.replace('-', ' ')}" } ?: "moved / resized the window"
+        AppControlState.log(ctx, s.pkg, "window", what, if (r.moved) null else r.why)
+        if (r.moved) AppControlNotice.acting(ctx, s.label, what)
+        val out = JSONObject().put("moved", r.moved).put("mode", "float").put("pkg", s.pkg)
+            .put("bounds", r.bounds?.let { boundsJson(it) } ?: JSONObject.NULL).put("requested", boundsJson(want)).put("shield", svc.win.shieldOn())
+        r.via?.let { out.put("via", it) }
+        r.why?.let { out.put(if (r.moved) "note" else "error", it) }
+        return out
     }
 
     private fun key(ctx: Context, svc: GbAccessibilityService, body: JSONObject, allowed: Set<String>): JSONObject {

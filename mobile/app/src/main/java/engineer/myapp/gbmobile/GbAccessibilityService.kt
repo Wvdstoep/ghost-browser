@@ -30,6 +30,7 @@ class GbAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile var instance: GbAccessibilityService? = null
             private set
+        private val BACK_WORDS = listOf("navigate up", "back", "terug", "omhoog navigeren", "wstecz", "przejdź wyżej", "nach oben")
     }
 
     private val changed = Object()
@@ -38,6 +39,10 @@ class GbAccessibilityService : AccessibilityService() {
     @Volatile private var lastEls: List<AppElement> = emptyList()
     @Volatile private var lastElsPkg: String? = null
     private val shotExec = Executors.newSingleThreadExecutor()
+    /** Split / float next to the owner's app, and the shield over the controlled one (AppWindows.kt). */
+    val win: AppWindowControl by lazy { AppWindowControl(this) }
+    private val mainH = android.os.Handler(android.os.Looper.getMainLooper())
+    private val followSoon = Runnable { if (win.session != null) try { win.follow() } catch (e: Exception) {} }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -46,6 +51,9 @@ class GbAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) event.packageName?.toString()?.let { lastWindowPkg = it }
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && win.session != null) {   // the shield follows its window
+            mainH.removeCallbacks(followSoon); mainH.postDelayed(followSoon, 120)
+        }
         wakeWaiters()
     }
 
@@ -53,13 +61,26 @@ class GbAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; wakeWaiters(); return super.onUnbind(intent) }
-    override fun onDestroy() { instance = null; wakeWaiters(); shotExec.shutdownNow(); super.onDestroy() }
+    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; try { win.end() } catch (e: Exception) {}; wakeWaiters(); return super.onUnbind(intent) }
+    override fun onDestroy() { instance = null; try { win.end() } catch (e: Exception) {}; wakeWaiters(); shotExec.shutdownNow(); super.onDestroy() }
 
     // ── windows ──────────────────────────────────────────────────────────────────────────────────────
-    /** The application window in front (focused, else active, else the top one). */
-    private fun appWindow(): AccessibilityWindowInfo? {
+    /**
+     * Every window on the screen, the shield and other accessibility overlays left out (they are never the app).
+     * With split screen or floating windows these are all the visible windows, focused or not.
+     */
+    fun allWindows(): List<AccessibilityWindowInfo> {
         val ws = try { windows } catch (e: Exception) { emptyList<AccessibilityWindowInfo>() }
+        return ws.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+    }
+
+    /**
+     * The window commands act on: in split or float mode the CONTROLLED app's window (the owner's own app keeps
+     * the focus beside it); otherwise the application window in front (focused, else active, else the top one).
+     */
+    private fun appWindow(): AccessibilityWindowInfo? {
+        win.session?.let { s -> win.windowOf(s.pkg)?.let { return it } }
+        val ws = allWindows()
         val apps = ws.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         return apps.firstOrNull { it.isFocused } ?: apps.firstOrNull { it.isActive } ?: apps.maxByOrNull { it.layer }
     }
@@ -80,7 +101,7 @@ class GbAccessibilityService : AccessibilityService() {
     /** The package of the top window at a point; null when it is the app in front's keyboard (that may be tapped). */
     private fun windowPkgAt(x: Int, y: Int): Pair<String?, Int> {
         val r = Rect()
-        val ws = try { windows } catch (e: Exception) { emptyList<AccessibilityWindowInfo>() }
+        val ws = allWindows()
         val top = ws.filter { it.getBoundsInScreen(r); r.contains(x, y) }.maxByOrNull { it.layer } ?: return null to -1
         return top.root?.packageName?.toString() to top.type
     }
@@ -89,7 +110,7 @@ class GbAccessibilityService : AccessibilityService() {
     private fun shadeOpen(): Boolean {
         val r = Rect(); val app = Rect()
         appWindow()?.getBoundsInScreen(app)
-        val ws = try { windows } catch (e: Exception) { emptyList<AccessibilityWindowInfo>() }
+        val ws = allWindows()
         val appLayer = appWindow()?.layer ?: -1
         return ws.any { w -> w.type == AccessibilityWindowInfo.TYPE_SYSTEM && w.layer > appLayer && w.getBoundsInScreen(r).let { r.height() > app.height() / 2 } }
     }
@@ -151,15 +172,24 @@ class GbAccessibilityService : AccessibilityService() {
 
     private fun centre(e: AppElement) = (e.bounds[0] + e.bounds[2] / 2) to (e.bounds[1] + e.bounds[3] / 2)
 
-    private fun gesture(path: Path, ms: Long): Boolean {
-        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(1, 10000))).build()
+    /** Ghost Browser's own finger: the shield lets it through for the gesture, then swallows the owner's again. */
+    private fun gesture(path: Path, ms: Long): Boolean = gestureLong(path, 0, ms)
+
+    fun gestureLong(path: Path, startMs: Long, ms: Long): Boolean {
+        val shielded = win.shield.showing
+        if (shielded) win.shield.passThrough(true)
+        try { return gestureNow(path, startMs, ms) } finally { if (shielded) win.shield.passThrough(false) }
+    }
+
+    private fun gestureNow(path: Path, startMs: Long, ms: Long): Boolean {
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, startMs, ms.coerceIn(1, 10000))).build()
         val done = CountDownLatch(1); var ok = false
         val sent = dispatchGesture(g, object : GestureResultCallback() {
             override fun onCompleted(d: GestureDescription?) { ok = true; done.countDown() }
             override fun onCancelled(d: GestureDescription?) { done.countDown() }
         }, null)
         if (!sent) return false
-        done.await(ms + 3000, TimeUnit.MILLISECONDS)
+        done.await(startMs + ms + 3000, TimeUnit.MILLISECONDS)
         return ok
     }
 
@@ -256,7 +286,7 @@ class GbAccessibilityService : AccessibilityService() {
             val r = Rect(); appWindow()?.getBoundsInScreen(r) ?: return err("No app window to scroll.")
             // never through the keyboard: a swipe across it is gesture typing
             val ime = Rect()
-            (try { windows } catch (e: Exception) { emptyList<AccessibilityWindowInfo>() })
+            allWindows()
                 .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.getBoundsInScreen(ime)
             if (!ime.isEmpty && ime.top > r.top && ime.top < r.bottom) r.bottom = ime.top
             val cx = r.centerX().toFloat(); val cy = r.centerY().toFloat(); val dy = r.height() * 0.3f; val dx = r.width() * 0.3f
@@ -285,7 +315,19 @@ class GbAccessibilityService : AccessibilityService() {
 
     fun key(k: String): JSONObject {
         val ok = when (k) {
-            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "back" -> {
+                // split / float: Android's back goes to the FOCUSED window, which may be the owner's app (Claude);
+                // then the controlled app's own back / up button is pressed instead, never her app's back
+                val s = win.session
+                val w = appWindow()
+                if (s != null && s.mode != WinMode.FULL && w != null && !w.isFocused) {
+                    val up = snapshot().third.firstOrNull { e ->
+                        e.clickable && BACK_WORDS.any { e.desc.equals(it, true) || e.text.equals(it, true) }
+                    } ?: return err("${s.label} does not have the focus beside the owner's app, so the phone's back key would go to her app. ${s.label} shows no back button of its own on this screen; tap one of its elements instead (app_read).", "notFocused" to true)
+                    return JSONObject().put("ok", (up.node.ref as AccessibilityNodeInfo).performAction(AccessibilityNodeInfo.ACTION_CLICK)).put("via", "the app's own back button")
+                }
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
@@ -304,6 +346,13 @@ class GbAccessibilityService : AccessibilityService() {
     fun screenshot(): JSONObject {
         if (Build.VERSION.SDK_INT < 30) return err("Screenshots of other apps need Android 11 or newer on the phone.", "unsupported" to true)
         if (shadeOpen()) return err("The notification shade is open over the app; press back first.", "shade" to true)
+        // split / float: only the controlled app's window, not the owner's app beside it (nor the shield)
+        val s = win.session
+        val crop = if (s != null && s.mode != WinMode.FULL) win.windowOf(s.pkg)?.let { win.rectOf(it) } else null
+        return win.shield.hiddenFor { shoot(crop) }
+    }
+
+    private fun shoot(crop: IRect?): JSONObject {
         repeat(3) { attempt ->
             val done = CountDownLatch(1)
             var out: JSONObject? = null; var code = -1
@@ -314,11 +363,17 @@ class GbAccessibilityService : AccessibilityService() {
                         val hw = Bitmap.wrapHardwareBuffer(hb, s.colorSpace)
                         hb.close()
                         if (hw == null) { code = 1; return }
-                        val soft = hw.copy(Bitmap.Config.ARGB_8888, false); hw.recycle()
+                        val whole = hw.copy(Bitmap.Config.ARGB_8888, false); hw.recycle()
+                        val soft = if (crop == null) whole else {
+                            val scr = win.screen()
+                            val c = AppWindowRules.cropFor(crop, scr.w, scr.h, whole.width, whole.height)
+                            if (c.isEmpty) whole else Bitmap.createBitmap(whole, c.l, c.t, c.w, c.h).also { if (it !== whole) whole.recycle() }
+                        }
                         val w = 720.coerceAtMost(soft.width); val h = (soft.height.toLong() * w / soft.width).toInt()
                         val small = if (w == soft.width) soft else Bitmap.createScaledBitmap(soft, w, h, true).also { soft.recycle() }
                         val bos = ByteArrayOutputStream(); small.compress(Bitmap.CompressFormat.JPEG, 70, bos); small.recycle()
                         out = JSONObject().put("jpeg_base64", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)).put("width", w).put("height", h)
+                        if (crop != null) out!!.put("window", boundsJson(crop))
                     } finally { done.countDown() }
                 }
                 override fun onFailure(errorCode: Int) { code = errorCode; done.countDown() }

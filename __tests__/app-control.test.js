@@ -102,9 +102,26 @@ describe('the command and its timeout', () => {
     expect(await t('type', { index: 1, text: 'hallo' })).toBe(25000);
     expect(await t('wait', { text: 'Sent', timeoutMs: 40000 })).toBe(45000);
     expect(await t('wait', { text: 'Sent' })).toBe(20000);
-    for (const [op, body] of [['status', {}], ['list', {}], ['open', { pkg: 'com.whatsapp' }], ['read', {}], ['scroll', { direction: 'down' }], ['swipe', { x1: 1, y1: 2, x2: 3, y2: 4 }], ['key', { key: 'back' }]]) {
+    for (const [op, body] of [['status', {}], ['list', {}], ['read', {}], ['scroll', { direction: 'down' }], ['swipe', { x1: 1, y1: 2, x2: 3, y2: 4 }], ['key', { key: 'back' }]]) {
       expect(await t(op, body)).toBe(20000);
     }
+    // split screen goes through the launcher's Overview like a person: a few seconds more (app 1.05)
+    expect(await t('open', { pkg: 'com.whatsapp' })).toBe(45000);
+    expect(await t('window', {})).toBe(30000);
+  });
+
+  it('opens next to the owner\'s app: mode and the floating window\'s place reach the phone, bad values do not (app 1.05)', async () => {
+    const h = fakeHub([phone()]);
+    const ctl = ac.createAppControl({ deviceHub: h, owners: () => ['carla'], log: logger(), rate: { action: 100, read: 100 } });
+    await ctl.run(reqOf(), 'open', { pkg: 'com.camerasideas.trimmer', mode: 'float', preset: 'bottom-right', w: 600, h: 900 });
+    expect(h.sent.at(-1).spec).toMatchObject({ path: '/v1/app/open', body: { pkg: 'com.camerasideas.trimmer', mode: 'float', preset: 'bottom-right', w: 600, h: 900 } });
+    await ctl.run(reqOf(), 'window', { preset: 'top-left' });
+    expect(h.sent.at(-1).spec).toMatchObject({ path: '/v1/app/window', body: { preset: 'top-left' } });
+    const n = h.sent.length;
+    expect((await ctl.run(reqOf(), 'open', { pkg: 'com.whatsapp', mode: 'pip' })).status).toBe(400);
+    expect((await ctl.run(reqOf(), 'window', { preset: 'middle' })).status).toBe(400);
+    expect((await ctl.run(reqOf(), 'window', { w: 10 })).status).toBe(400);
+    expect(h.sent).toHaveLength(n);
   });
 
   it('refuses unknown ops, unknown arguments and bad values before anything reaches the phone', async () => {
@@ -256,7 +273,7 @@ describe('the app_* MCP tools', () => {
 
   it('are listed with honest annotations and descriptions written for a model', () => {
     const byName = Object.fromEntries(mcp.tools.filter((t) => t.name.startsWith('app_')).map((t) => [t.name, t]));
-    expect(Object.keys(byName).sort()).toEqual(['app_key', 'app_list', 'app_open', 'app_read', 'app_screenshot', 'app_scroll', 'app_status', 'app_swipe', 'app_tap', 'app_type', 'app_wait_for']);
+    expect(Object.keys(byName).sort()).toEqual(['app_key', 'app_list', 'app_open', 'app_read', 'app_screenshot', 'app_scroll', 'app_status', 'app_swipe', 'app_tap', 'app_type', 'app_wait_for', 'app_window'].sort());
     for (const n of ['app_status', 'app_list', 'app_read', 'app_screenshot', 'app_wait_for']) expect(byName[n].annotations.readOnlyHint).toBe(true);
     for (const n of ['app_tap', 'app_type', 'app_swipe', 'app_key']) expect(byName[n].annotations.destructiveHint).toBe(true);
     expect(byName.app_tap.description).toMatch(/allow-listed/);
@@ -290,6 +307,8 @@ describe('the app_* MCP tools', () => {
     await expectCall('app_swipe', { x1: 1, y1: 2, x2: 3, y2: 4, ms: 300 }, '/v1/apps/swipe', { x1: 1, y1: 2, x2: 3, y2: 4, ms: 300 });
     await expectCall('app_key', { key: 'home' }, '/v1/apps/key', { key: 'home' });
     await expectCall('app_wait_for', { text: 'Delivered', timeoutMs: 10000 }, '/v1/apps/wait', { text: 'Delivered', timeoutMs: 10000 });
+    await expectCall('app_open', { label: 'YouCut', mode: 'float', preset: 'bottom-right' }, '/v1/apps/open', { label: 'YouCut', mode: 'float', preset: 'bottom-right' });
+    await expectCall('app_window', { preset: 'top-left' }, '/v1/apps/window', { preset: 'top-left' });
     const shot = await expectCall('app_screenshot', {}, '/v1/apps/screenshot', {});
     expect(shot.content[0]).toEqual({ type: 'image', mimeType: 'image/jpeg', data: 'aW1hZ2U=' });
     expect(JSON.parse(shot.content[1].text)).toEqual({ width: 1080, height: 2400, device: 'Pixel' });

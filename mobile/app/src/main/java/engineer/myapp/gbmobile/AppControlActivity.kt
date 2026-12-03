@@ -40,6 +40,7 @@ import engineer.myapp.gbmobile.ui.GbTheme
 import engineer.myapp.gbmobile.ui.accentOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -345,6 +346,133 @@ private fun Onboarding(ctx: Context, enabled: Boolean, dark: Boolean) {
             Spacer(Modifier.weight(1f))
             Text(if (Build.VERSION.SDK_INT >= 30) "screenshots: yes" else "screenshots: Android 11+", color = cs.onSurfaceVariant, fontSize = 11.sp)
         }
+        Spacer(Modifier.height(20.dp))
+        NextToYourApp(ctx, enabled, dark)
+    }
+}
+
+/**
+ * Setup, "Next to your app" (owner 2026-12-02): the controlled app beside the one she is using (split screen) or
+ * floating over it, with live checks like the accessibility one, fix buttons, a real Test it, the default mode
+ * and the lock (the shield).
+ */
+@Composable
+private fun NextToYourApp(ctx: Context, enabled: Boolean, dark: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(1500); tick++ } }   // live: the switches can change in Developer options
+    val split = remember(tick) { AppWindowPrefs.splitVerdict(ctx) }
+    val fl = remember(tick) { AppWindowPrefs.floatVerdict(ctx) }
+    val freeform = remember(tick) { AppWindowPrefs.freeformSetting(ctx) }
+    val resizable = remember(tick) { AppWindowPrefs.forceResizable(ctx) }
+    var mode by remember { mutableStateOf(AppWindowPrefs.defaultMode(ctx)) }
+    var lock by remember { mutableStateOf(AppWindowPrefs.lock(ctx)) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<String?>(null) }
+
+    Text("Next to your app", style = MaterialTheme.typography.titleLarge)
+    Spacer(Modifier.height(4.dp))
+    Text("So you can keep using your own app (for example Claude, to approve what it does) while Ghost Browser works in another one: side by side in split screen, or in a floating window on top. The app it works in is locked for your finger while it works, so nothing gets in its way.",
+        color = cs.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+    Spacer(Modifier.height(12.dp))
+
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cs.surface).border(1.dp, cs.outline, RoundedCornerShape(16.dp)).padding(16.dp)) {
+        Check(if (enabled) AppWindowRules.Check.OK else AppWindowRules.Check.NEEDS_SETUP, "Accessibility service",
+            if (enabled) "On and running." else "Off. Turn it on in step 2 above.")
+        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = cs.outline.copy(alpha = 0.5f))
+        Check(split.check, "Split screen", split.message)
+        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = cs.outline.copy(alpha = 0.5f))
+        Check(fl.check, "Floating windows", fl.message)
+        Spacer(Modifier.height(8.dp))
+        Text("In Developer options, turn on:", fontSize = 13.sp)
+        SwitchState("Enable freeform windows", freeform)
+        SwitchState("Force activities to be resizable", resizable)
+        Spacer(Modifier.height(4.dp))
+        Text("If Developer options are hidden: Settings → About phone → Software information → tap Build number 7 times. Samsung phones also have their own pop-up view, which Test it finds without these switches.",
+            color = cs.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                catch (e: Exception) { try { ctx.startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (x: Exception) {} }
+            }, shape = RoundedCornerShape(10.dp)) { Text("Open Developer options") }
+            Button(enabled = enabled && !testing, onClick = {
+                testing = true; testResult = null
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { GbAccessibilityService.instance?.win?.testFloat() }
+                    testResult = when {
+                        r == null -> "Turn on the accessibility service first."
+                        r.ok -> "Passed: a floating window opened (${r.bounds?.w} × ${r.bounds?.h}) over this screen."
+                        else -> "Did not pass: ${r.why ?: "the window did not float"}."
+                    }
+                    testing = false; tick++
+                }
+            }, shape = RoundedCornerShape(10.dp)) { Text(if (testing) "Testing…" else "Test it") }
+        }
+        testResult?.let { Spacer(Modifier.height(6.dp)); Text(it, fontSize = 13.sp, color = if (it.startsWith("Passed")) Color(0xFF2E9E5B) else cs.error) }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cs.surface).border(1.dp, cs.outline, RoundedCornerShape(16.dp)).padding(16.dp)) {
+        Text("How Ghost Browser opens an app", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text("Your AI can still ask for another way each time.", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        val opts = listOf("auto" to "Auto", "split" to "Split", "float" to "Float", "full" to "Full screen")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            opts.forEach { (k, l) -> FilterChip(selected = mode == k, onClick = { mode = k; AppWindowPrefs.setDefaultMode(ctx, k) }, label = { Text(l) }) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(when (mode) {
+            "auto" -> "Floating if floating windows work here, else split screen, else full screen."
+            "split" -> "Side by side with the app you are using (floating, then full screen if split is not possible)."
+            "float" -> "A floating window over your app (split, then full screen if floating is not possible)."
+            else -> "Takes the whole screen, as before; your app goes to the background."
+        }, color = cs.onSurfaceVariant, fontSize = 12.sp)
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = cs.outline.copy(alpha = 0.5f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Lock the app while Ghost Browser works", fontSize = 15.sp)
+                Text("In split screen and floating windows your finger cannot touch it (Take over on the frame, or Stop in the notification, gives it back). Your own app stays fully usable.",
+                    color = cs.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = lock, onCheckedChange = { lock = it; AppWindowPrefs.setLock(ctx, it); GbAccessibilityService.instance?.win?.let { w -> Thread { try { w.follow() } catch (e: Exception) {} }.start() } })
+        }
+    }
+    Spacer(Modifier.height(24.dp))
+}
+
+@Composable
+private fun Check(state: AppWindowRules.Check, title: String, body: String) {
+    val cs = MaterialTheme.colorScheme
+    val (mark, color) = when (state) {
+        AppWindowRules.Check.OK -> "✓" to Color(0xFF2E9E5B)
+        AppWindowRules.Check.UNTESTED -> "?" to Color(0xFFD08A1C)
+        AppWindowRules.Check.NOT_SUPPORTED -> "–" to cs.onSurfaceVariant
+        else -> "!" to cs.error
+    }
+    Row(verticalAlignment = Alignment.Top) {
+        Box(Modifier.size(22.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+            Text(mark, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(body, color = cs.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun SwitchState(name: String, on: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.padding(start = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (on) Color(0xFF2E9E5B) else cs.onSurfaceVariant))
+        Spacer(Modifier.width(8.dp))
+        Text("\"$name\"", fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(if (on) "on" else "off", fontSize = 12.sp, color = if (on) Color(0xFF2E9E5B) else cs.onSurfaceVariant)
     }
 }
 

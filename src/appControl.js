@@ -25,15 +25,30 @@ const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
 /** The first [ok, words] pair that fails, as its words; true when all hold. */
 const rules = (...pairs) => { for (const [ok, words] of pairs) if (!ok) return words; return true; };
 
+const MODES = ['auto', 'split', 'float', 'full'];
+const PRESETS = ['top-right', 'bottom-right', 'top-left', 'bottom-left', 'top', 'bottom'];
+/* Where a floating window goes: a preset corner, or screen pixels (x, y, w, h). */
+const placeRules = (a) => [
+  [a.preset === undefined || PRESETS.includes(a.preset), `preset must be one of ${PRESETS.join(', ')}`],
+  [['x', 'y'].every((k) => a[k] === undefined || int(a[k], 0, 20000)), 'x and y must be pixel positions'],
+  [['w', 'h'].every((k) => a[k] === undefined || int(a[k], 50, 20000)), 'w and h must be pixel sizes'],
+];
+
 const OPS = {
   status: { args: [], timeoutMs: 20000, read: true },
   list: { args: ['query'], timeoutMs: 20000, read: true,
     check: (a) => rules([a.query === undefined || (typeof a.query === 'string' && a.query.length <= 100), 'query must be text of at most 100 characters']) },
-  open: { args: ['pkg', 'label'], timeoutMs: 20000,
+  /* mode (app 1.05, 2026-12-03): next to the owner's own app instead of over it — split screen or a floating
+     window locked to her touches; auto = her default (float, else split, else full). Split via the launcher's
+     Overview takes a few seconds, hence the longer wait. */
+  open: { args: ['pkg', 'label', 'mode', 'preset', 'x', 'y', 'w', 'h'], timeoutMs: 45000,
     check: (a) => rules(
       [(a.pkg !== undefined) !== (a.label !== undefined), 'Give pkg or label, not both'],
       [a.pkg === undefined || (str(a.pkg, 200) && /^[A-Za-z0-9_.]+$/.test(a.pkg)), 'pkg must be a package name like com.whatsapp'],
-      [a.label === undefined || str(a.label, 100), 'label must be the app\'s name']) },
+      [a.label === undefined || str(a.label, 100), 'label must be the app\'s name'],
+      [a.mode === undefined || MODES.includes(a.mode), `mode must be one of ${MODES.join(', ')}`],
+      ...placeRules(a)) },
+  window: { args: ['preset', 'x', 'y', 'w', 'h'], timeoutMs: 30000, check: (a) => rules(...placeRules(a)) },
   read: { args: ['max'], timeoutMs: 20000, read: true,
     check: (a) => rules([a.max === undefined || int(a.max, 1, 1000), 'max must be a whole number from 1 to 1000']) },
   tap: { args: ['index', 'x', 'y', 'text', 'long'], timeoutMs: 25000,
