@@ -488,7 +488,7 @@ describe('HTTP: owner routes and the phone through the real device hub', () => {
     const authed = (req, res, next) => { req.client = { owner: 'carla', console: req.get('x-console') !== 'no' }; next(); };
     const ownerOnly = (req, res, next) => (req.client.console ? next() : res.status(403).json({ error: 'only the signed-in owner' }));
     const deviceHub = hub.mountDeviceHub(app, authed);
-    wk.mountWake(app, authed, { ownerOnly, interval: false, deviceHub, owners: (r) => [r && r.client && r.client.owner, 'carla'], log: quietLog, dir: tmp(), secret: 's',
+    wk.mountWake(app, authed, { ownerOnly, interval: false, deviceHub, owners: (r) => [r.client.owner, 'carla'], log: quietLog, dir: tmp(), secret: 's',
       fetchImpl: async (url, init) => { fetchCalls.push({ url, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ claude_code_session_url: 'https://claude.ai/code/s9' }) }; } });
     http = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
     base = `http://127.0.0.1:${http.address().port}`;

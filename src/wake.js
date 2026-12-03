@@ -234,7 +234,9 @@ function createWake({
 
   /* ── Phones ── */
   function phonesOf(req) {
-    const who = (owners(req) || []).filter(Boolean);
+    // a background call (tellPhone, firing) has no request: the owners function must not need one
+    let who = [];
+    try { who = (owners(req) || []).filter(Boolean); } catch (e) { say(`owners: ${e.message}`); }
     const all = (deviceHub.deviceList() || []).filter((d) => d.online);
     let mine = all.filter((d) => who.includes(d.owner));
     if (!mine.length && new Set(all.map((d) => d.owner)).size === 1) mine = all;

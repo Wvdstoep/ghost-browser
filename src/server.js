@@ -1644,7 +1644,7 @@ const sessionRing = require('./sessionRing').createSessionRing({
   },
   log,
 });
-const ringOwners = (req) => [req.client && req.client.owner, consoleOwner()];
+const ringOwners = (req) => [req && req.client && req.client.owner, consoleOwner()];
 /* APP CONTROL (appControl.js, 2026-12-02): the owner's phone drives its other Android apps; POST /v1/apps/:op. */
 require('./appControl').mountAppControl(app, authed, { deviceHub, owners: (req) => ringOwners(req), log });
 /* WAKE CLAUDE (wake.js, 2026-12-03): a notification on the owner's phone wakes the owner's claude.ai routine, by the owner's
