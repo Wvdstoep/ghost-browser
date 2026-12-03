@@ -43,6 +43,16 @@ describe('Ghost Browser MCP picture tools', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/v1/sessions/s-abc-123/upload-file', body: { index: 4, fileId: 'f00000000000000aa' } });
   });
 
+  /* Owner 2026-12-03: "make it possible to upload all files" — a Colab notebook could not be kept. */
+  it('browser_save_file keeps any file by its address, under its own name', async () => {
+    const tools = Object.fromEntries((await client.listTools()).tools.map(t => [t.name, t]));
+    expect(tools.browser_save_file.inputSchema.required).toEqual(['sessionId', 'src']);
+    expect(tools.browser_save_file.description).toMatch(/ANY file/);
+    await client.callTool({ name: 'browser_save_file', arguments: { sessionId: 's-abc-123', src: 'https://example.com/wonkwink-train.ipynb', name: 'train.ipynb' } });
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/v1/sessions/s-abc-123/save-image', body: { src: 'https://example.com/wonkwink-train.ipynb', name: 'train.ipynb' } });
+    expect((await client.callTool({ name: 'browser_save_file', arguments: { sessionId: 's-abc-123' } })).isError).toBe(true);
+  });
+
   it('refuses a save with nothing to save and a malformed fileId, without calling the browser', async () => {
     const before = calls.length;
     expect((await client.callTool({ name: 'browser_save_image', arguments: { sessionId: 's-abc-123' } })).isError).toBe(true);

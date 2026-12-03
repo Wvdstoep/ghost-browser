@@ -945,7 +945,7 @@ app.get('/v1/sessions/:id/product', async (req, res) => {
  * page itself for blob: and data: — and kept on the file shelf, where browser_upload_file and a
  * shop's import_image pick it up by id.
  */
-const { keepFile } = require('./keepFile');   // pictures up to 10 MB, and videos (mp4/webm/mov) up to 64 MB
+const { keepFile, fileNameFor } = require('./keepFile');   // any file up to 64 MB (a picture up to 10 MB); see keepFile.js
 /* The pictures worth naming, biggest first, numbered — the same order every call, so a number from
    browser_images still names the same picture when it is saved. Icons and tracking pixels are left out. */
 function pageImages(page) {
@@ -984,14 +984,15 @@ app.post('/v1/sessions/:id/save-image', async (req, res) => {
       src = found.src;
       if (found.referer) referer = found.referer;
     }
-    let bytes = null; let mime = '';
+    let bytes = null; let mime = ''; let disposition = '';
     if (s.ring && /^https?:\/\//i.test(src)) {
       /* A device's picture is fetched from here, as the page's own request would ask for it. A site that
          answers only the device's connection says so in the error. */
       await assertPublicUrl(src);
-      const r = await fetch(src, { headers: { ...(referer ? { referer } : {}), 'user-agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36', accept: 'image/avif,image/webp,image/*,*/*;q=0.8' }, signal: AbortSignal.timeout(30000), redirect: 'follow' });
-      if (!r.ok) return res.status(502).json({ error: `the picture answered ${r.status} to the server (the site may show it only to the device)` });
+      const r = await fetch(src, { headers: { ...(referer ? { referer } : {}), 'user-agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36', accept: 'image/avif,image/webp,image/*,*/*;q=0.8' }, signal: AbortSignal.timeout(60000), redirect: 'follow' });
+      if (!r.ok) return res.status(502).json({ error: `the file answered ${r.status} to the server (the site may give it only to the device)` });
       bytes = Buffer.from(await r.arrayBuffer()); mime = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      disposition = String(r.headers.get('content-disposition') || '');
     } else if (s.ring && /^data:/i.test(src)) {
       const m = /^data:([^;,]*)(;base64)?,(.*)$/is.exec(src);
       if (!m) return res.status(400).json({ error: 'that inline picture could not be read' });
@@ -1000,9 +1001,10 @@ app.post('/v1/sessions/:id/save-image', async (req, res) => {
       return res.status(409).json({ error: 'that picture exists only inside the page on the device (a blob: address); take browser_screenshot instead' });
     } else if (/^https?:\/\//i.test(src)) {
       await assertPublicUrl(src);
-      const r = await s.page.context().request.get(src, { timeout: 30000, headers: { referer: s.page.url() } });
-      if (!r.ok()) return res.status(502).json({ error: `the picture answered ${r.status()}` });
+      const r = await s.page.context().request.get(src, { timeout: 60000, headers: { referer: s.page.url() } });
+      if (!r.ok()) return res.status(502).json({ error: `the file answered ${r.status()}` });
       bytes = await r.body(); mime = String(r.headers()['content-type'] || '').split(';')[0].trim().toLowerCase();
+      disposition = String(r.headers()['content-disposition'] || '');
     } else if (/^(blob|data):/i.test(src)) {
       const got = await s.page.evaluate(async (u) => {
         const blob = await (await fetch(u)).blob();
@@ -1011,15 +1013,16 @@ app.post('/v1/sessions/:id/save-image', async (req, res) => {
       }, src);
       bytes = Buffer.from(got.data || '', 'base64'); mime = String(got.type || '').toLowerCase();
     } else return res.status(400).json({ error: 'src must be an http(s), blob: or data: address' });
-    if (!bytes || !bytes.length) return res.status(502).json({ error: 'the picture came back empty' });
-    const kept0 = keepFile(bytes, mime);
+    if (!bytes || !bytes.length) return res.status(502).json({ error: 'the file came back empty' });
+    /* the file keeps its own name (wonkwink-train.ipynb, report.pdf): an upload button passes it on to the site */
+    const name = fileNameFor({ asked: req.body?.name, disposition, src: /^https?:/i.test(src) ? src : '' });
+    const kept0 = keepFile(bytes, mime, { name });
     if (kept0.error) return res.status(kept0.status).json({ error: kept0.error });
     mime = kept0.mime;
-    const name = String(req.body?.name || '').replace(/[^\w .-]+/g, '_').slice(0, 80) || null;
     const fileId = fileAssets.put({ kind: kept0.kind, mime, name, source: 'browser', bytes });
-    if (!fileId) return res.status(500).json({ error: 'the picture could not be stored' });
+    if (!fileId) return res.status(500).json({ error: 'the file could not be stored' });
     const kept = fileAssets.get(fileId);
-    res.json({ fileId, mime, bytes: bytes.length, width: kept?.width || null, height: kept?.height || null, from: /^https?:/i.test(src) ? src.slice(0, 600) : src.slice(0, 5) });
+    res.json({ fileId, kind: kept0.kind, name: kept?.name || name, mime, bytes: bytes.length, width: kept?.width || null, height: kept?.height || null, from: /^https?:/i.test(src) ? src.slice(0, 600) : src.slice(0, 5) });
   } catch (e) { fail(res, e); }
 });
 app.post('/v1/sessions/:id/upload-file', async (req, res) => {
@@ -1027,7 +1030,7 @@ app.post('/v1/sessions/:id/upload-file', async (req, res) => {
     const s = mine(req);
     const { index, fileId } = req.body || {};
     const f = fileAssets.get(String(fileId || ''));
-    if (!f || !f.bytes) return res.status(404).json({ error: 'no such file — save one first with browser_save_image' });
+    if (!f || !f.bytes) return res.status(404).json({ error: 'no such file — keep one first with browser_save_file (any file) or browser_save_image' });
     if (s.ring) return ringOut(res, await sessionRing.upload(s, { index, name: f.name || `${f.id}.${f.ext}`, mime: f.mime, bytes: f.bytes }));
     await freshIfMoved(s);
     const target = await bringIntoView(s.page, await clickByIndex(s.page, Number(index), s.lastAnalysis.elements));
