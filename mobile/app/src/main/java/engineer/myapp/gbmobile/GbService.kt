@@ -147,8 +147,11 @@ class GbService : Service() {
         val title = body.optString("title", "Ghost Browser needs you").take(80)
         val text = body.optString("text", "Open the app").take(400)
         val tag = body.optString("tag", "attention").take(40)
+        // a Wake Claude run (tag "wake-<runId>") opens Wake Claude on its Runs tab, not the browser (owner 2026-12-03)
+        val target = if (tag.startsWith("wake-")) Intent(this, WakeClaudeActivity::class.java).putExtra("tab", 3).putExtra("runId", tag.removePrefix("wake-"))
+            else Intent(this, MainActivity::class.java)
         val open = PendingIntent.getActivity(this, tag.hashCode(),
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(this, channelId)
             .setContentTitle(title).setContentText(text)
