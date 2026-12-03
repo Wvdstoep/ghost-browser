@@ -825,10 +825,10 @@ private fun RoutinesTab(ctx: Context) {
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(fireUrl, { fireUrl = it.trim() }, label = { Text("Fire URL") }, placeholder = { Text("https://api.anthropic.com/v1/claude_code/routines/…/fire") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(fireUrl, { fireUrl = it.trim() }, label = { Text("Fire URL") }, placeholder = { Text("https://api.anthropic.com/v1/claude_code/routines/…/fire") }, singleLine = true, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, autoCorrectEnabled = false), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(token, { token = it.trim() }, label = { Text("Token") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
-                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
                 trailingIcon = { TextButton(onClick = { showToken = !showToken }) { Text(if (showToken) "Hide" else "Show") } })
             Spacer(Modifier.height(4.dp))
             Note("The token is kept on your Ghost Browser and never shown again.")

@@ -1284,7 +1284,7 @@ private fun TrainersCard(
                 var key by remember { mutableStateOf("") }
                 var hours by remember(gpu.maxHours) { mutableStateOf(TrainingWatch.trimPublic(gpu.maxHours)) }
                 OutlinedTextField(key, { key = it }, label = { Text(if (gpu.keySet) "RunPod API key (set, ${gpu.keyHint} — enter to replace)" else "RunPod API key") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation())
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(hours, { hours = it }, label = { Text("Hard stop, hours") }, singleLine = true, modifier = Modifier.width(150.dp), shape = RoundedCornerShape(10.dp))

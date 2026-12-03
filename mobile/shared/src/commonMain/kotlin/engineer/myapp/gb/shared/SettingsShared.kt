@@ -146,7 +146,7 @@ fun SignInGate(state: SettingsState, onSignIn: (email: String, password: String)
                     var pw by remember { mutableStateOf("") }
                     OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(pw, { pw = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation())
+                    OutlinedTextField(pw, { pw = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
                     Spacer(Modifier.height(12.dp))
                     Button(onClick = { state.authMessage.value = "signing in…"; onSignIn(email.trim(), pw) }, enabled = email.isNotBlank() && pw.isNotBlank(),
                         shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
@@ -351,7 +351,7 @@ private fun AccountSection(s: SettingsState, h: SettingsHandlers) {
             var pw by remember { mutableStateOf("") }
             SField("Email", email, { email = it })
             Spacer(Modifier.height(6.dp))
-            OutlinedTextField(pw, { pw = it }, label = { Text("Password set on this Ghost Browser") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation())
+            OutlinedTextField(pw, { pw = it }, label = { Text("Password set on this Ghost Browser") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
             Spacer(Modifier.height(8.dp))
             SPrimary("Sign in with password", Modifier.fillMaxWidth()) { s.authMessage.value = "signing in…"; h.onPasswordSignIn.invoke(email.trim(), pw) }
             if (s.hasPassword.value == false) SNote("No password is set on this instance yet. Open Ghost Browser from the platform once, then set one below.")
@@ -363,7 +363,7 @@ private fun AccountSection(s: SettingsState, h: SettingsHandlers) {
             Text(when (s.hasPassword.value) { true -> "set — your email and this password open the instance on any device, even when the platform hand-off fails"; false -> "not set — set one so you can always sign in without the platform"; null -> "so you can always sign in without the platform" }, color = cs.onSurfaceVariant, fontSize = 11.sp)
             Spacer(Modifier.height(6.dp))
             var newPw by remember { mutableStateOf("") }
-            OutlinedTextField(newPw, { newPw = it }, label = { Text("New password (10+ characters)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation())
+            OutlinedTextField(newPw, { newPw = it }, label = { Text("New password (10+ characters)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
             Spacer(Modifier.height(8.dp))
             SGhost(if (s.hasPassword.value == true) "Change password" else "Set password", Modifier.fillMaxWidth()) { if (newPw.length >= 10) { s.authMessage.value = "setting…"; h.onSetPassword.invoke(newPw); newPw = "" } else s.authMessage.value = "a password needs at least 10 characters" }
         }
@@ -395,9 +395,9 @@ private fun ModelSection(ui: AiModelUi, act: AiModelActions, local: LocalModelUi
         Spacer(Modifier.height(10.dp))
         SField("Endpoint", host, { host = it }, mono = true)
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(key, { key = it }, label = { Text(if (info?.keySet == true) "Primary key (set ${info.keyHint} — enter to replace)" else "Primary key") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation())
+        OutlinedTextField(key, { key = it }, label = { Text(if (info?.keySet == true) "Primary key (set ${info.keyHint} — enter to replace)" else "Primary key") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(backup, { backup = it }, label = { Text(if (info?.keys2Set == true) "Backup key(s) (set ${info.keys2Hint} — enter to replace)" else "Backup key(s) — a DIFFERENT account, comma-separated") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation())
+        OutlinedTextField(backup, { backup = it }, label = { Text(if (info?.keys2Set == true) "Backup key(s) (set ${info.keys2Hint} — enter to replace)" else "Backup key(s) — a DIFFERENT account, comma-separated") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Model", color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
