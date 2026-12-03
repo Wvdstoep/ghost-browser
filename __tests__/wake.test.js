@@ -195,6 +195,33 @@ describe('rules: matching', () => {
   });
 });
 
+describe('the chat so far: every wake-up carries the same chat\'s last 24 h', () => {
+  it('a second run gets the earlier message and Claude\'s summary; another chat and older runs do not', async () => {
+    const { w, clock, fetchImpl } = setup();
+    ruleOf(w, { bundleSec: 0, cooldownSec: 0 });
+    w.intake(note({ key: 'k-papa', chat: 'Papa', sender: 'Papa', text: 'Andere chat' }), 'dev-1');
+    const a = w.intake(note({ text: 'Hoi schat' }), 'dev-1');
+    await w.tick();
+    w.report({ runId: a.matched[0].runId, summary: 'She said hi', outcome: 'nothing-needed' });
+    clock.t += 60000;
+    const b = w.intake(note({ text: 'Kom je eten?', postedAt: clock.t }), 'dev-1');
+    await w.tick();
+    const text = fetchImpl.calls[fetchImpl.calls.length - 1].body.text;
+    expect(text).toMatch(/Earlier in this chat/);
+    expect(text).toMatch(/Mama: Hoi schat/);
+    expect(text).toMatch(/Claude summary: nothing-needed: She said hi/);
+    expect(text).toMatch(/New messages \(1[^)]*\)[\s\S]*Kom je eten\?/);
+    expect(text).not.toMatch(/Andere chat/);
+    const ctx = w.context(b.matched[0].runId);
+    expect(ctx.earlier.map((l) => l.kind)).toEqual(['message', 'summary']);
+    // a day later the old chat is no longer carried
+    clock.t += 25 * 3600 * 1000;
+    const c = w.intake(note({ text: 'Morgen?', postedAt: clock.t }), 'dev-1');
+    await w.tick();
+    expect(w.context(c.matched[0].runId).earlier.some((l) => /Hoi schat/.test(l.text))).toBe(false);
+  });
+});
+
 describe('the phone\'s test notification', () => {
   it('reaches the server but never makes a run or wakes a routine', async () => {
     const { w, clock, fetchImpl } = setup();
