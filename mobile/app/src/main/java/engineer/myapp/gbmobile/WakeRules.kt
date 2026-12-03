@@ -220,3 +220,35 @@ data class WakeRuleForm(
         .put("dailyCap", dailyCap.coerceIn(1, 500)).put("mode", mode).put("guidance", guidance.trim())
         .put("routineId", routineId ?: JSONObject.NULL)
 }
+
+/**
+ * What kind of app a rule is about, so the editor asks the right thing (owner 2026-12-03: a Gmail rule showed
+ * "chats" and "group chats"). Known chat and mail apps by package; else what its notifications said they were.
+ */
+enum class WakeAppKind {
+    CHAT, MAIL, OTHER;
+    companion object {
+        private val CHAT_PKGS = setOf(
+            "com.whatsapp", "com.whatsapp.w4b", "com.facebook.orca", "com.facebook.mlite", "org.telegram.messenger", "org.thoughtcrime.securesms",
+            "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.viber.voip", "com.instagram.android",
+            "com.discord", "com.Slack", "com.microsoft.teams", "com.snapchat.android", "com.tencent.mm", "jp.naver.line.android", "com.google.android.apps.dynamite")
+        private val MAIL_PKGS = setOf(
+            "com.google.android.gm", "com.microsoft.office.outlook", "com.samsung.android.email.provider", "ch.protonmail.android",
+            "com.yahoo.mobile.client.android.mail", "com.readdle.spark", "com.fsck.k9", "net.thunderbird.android", "com.google.android.gm.lite")
+
+        /** By package; [category] is the Android notification category seen for it ("msg", "email"), if any. */
+        fun of(pkg: String, category: String? = null): WakeAppKind = when {
+            pkg in CHAT_PKGS -> CHAT
+            pkg in MAIL_PKGS -> MAIL
+            category == "msg" -> CHAT
+            category == "email" -> MAIL
+            else -> OTHER
+        }
+
+        fun of(ctx: android.content.Context, pkg: String): WakeAppKind {
+            val a = NotifStore.all(ctx)
+            val cat = (a.length() - 1 downTo 0).asSequence().mapNotNull { a.optJSONObject(it) }.firstOrNull { it.optString("pkg") == pkg }?.optString("category")
+            return of(pkg, cat)
+        }
+    }
+}

@@ -184,4 +184,12 @@ class WakeRulesTest {
         assertEquals("07:05", WakeRuleForm.normTime("7:5")); assertEquals("22:00", WakeRuleForm.normTime("22")); assertEquals("", WakeRuleForm.normTime("25:00"))
         assertEquals(listOf("Mum", "Work team", "Anna"), WakeRuleForm.splitList("Mum, Work team; Anna,,Mum"))
     }
+
+    @org.junit.Test fun `a rule asks about chats for chat apps, senders for mail, and the title for other apps`() {
+        assertEquals(WakeAppKind.CHAT, WakeAppKind.of("com.whatsapp"))
+        assertEquals(WakeAppKind.MAIL, WakeAppKind.of("com.google.android.gm"))
+        assertEquals(WakeAppKind.CHAT, WakeAppKind.of("com.example.chat", "msg"))
+        assertEquals(WakeAppKind.MAIL, WakeAppKind.of("com.example.mail", "email"))
+        assertEquals(WakeAppKind.OTHER, WakeAppKind.of("com.example.bank", null))
+    }
 }

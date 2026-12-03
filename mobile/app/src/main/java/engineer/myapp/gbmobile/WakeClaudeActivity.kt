@@ -267,34 +267,30 @@ private fun SetupTab(ctx: Context, access: Boolean, connected: Boolean, listenin
             }
         }
         Card {
-            StepHead(3, "Pick the apps")
+            StepHead(3, "Which apps are read")
             Spacer(Modifier.height(6.dp))
-            Text("Ghost Browser reads notifications of these apps only. Apps you put in a rule are added here too.",
+            Text("There is no separate list here. An app is read when it is in one of your rules (its messages wake Claude), or when you allowed it in Control other apps (Claude may read and answer its notifications whenever you ask, no rule needed).",
                 color = cs.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
             Spacer(Modifier.height(8.dp))
-            if (listening.isEmpty()) Note("None yet.")
-            listening.sortedBy { (InstalledApps.label(ctx, it) ?: it).lowercase() }.forEach { p ->
+            val allowed = remember(listening) { AppControlState.allowed(ctx) }
+            val all = (listening + allowed).sortedBy { (InstalledApps.label(ctx, it) ?: it).lowercase() }
+            if (all.isEmpty()) Note("None yet: make a rule, or allow an app in Control other apps.")
+            all.forEach { p ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     AppIconW(ctx, p, 32)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(InstalledApps.label(ctx, p) ?: p, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(p, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(if (p in listening) "wakes Claude (rule)" else null, if (p in allowed) "Claude may control it" else null).joinToString(" · "),
+                            color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { onListening(WakeState.update(ctx, emptyList(), listOf(p))) }) { Icon(Icons.Default.Close, contentDescription = "Stop listening") }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(onClick = { picking = true }, shape = RoundedCornerShape(10.dp)) { Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Choose apps") }
         }
         TestCard(ctx, access)
         RecentCard(ctx)
         Spacer(Modifier.height(12.dp))
     }
-    if (picking) AppPicker(ctx, "Apps Ghost Browser listens to", listening, onDone = { sel ->
-        picking = false
-        onListening(WakeState.update(ctx, (sel - listening).toList(), (listening - sel).toList()))
-    }, onCancel = { picking = false })
 }
 
 /** "Send a test notification": shown, seen by the reader, delivered to the owner's Ghost Browser, each checked live. */
@@ -442,7 +438,12 @@ private fun RulesTab(ctx: Context, resumeTick: Int, onListenChanged: () -> Unit)
 
     LaunchedEffect(resumeTick, reload) {
         val r = withContext(Dispatchers.IO) { WakeApi.call(ctx, "GET", "/v1/wake/rules") }
-        if (r.ok) { rules = r.list("rules"); error = null } else { error = r.error(); if (rules == null) rules = emptyList() }
+        if (r.ok) {
+            rules = r.list("rules"); error = null
+            // the apps that wake Claude are exactly the apps in her rules (no second list to keep in step)
+            val want = rules!!.flatMap { o -> o.optJSONArray("apps")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList() }.filter { it.isNotBlank() }.toSet()
+            if (want != WakeState.listening(ctx)) { WakeState.setListening(ctx, want); onListenChanged() }
+        } else { error = r.error(); if (rules == null) rules = emptyList() }
         val ro = withContext(Dispatchers.IO) { WakeApi.call(ctx, "GET", "/v1/wake/routines") }
         if (ro.ok) routines = ro.list("routines")
     }
@@ -570,8 +571,16 @@ private fun RuleEditor(ctx: Context, base: JSONObject, routines: List<JSONObject
                 AssistChip(onClick = { picking = true }, label = { Text(if (apps.isEmpty()) "Pick apps" else "Change") }, leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(16.dp)) })
             }
 
-            Label("Chats")
-            OutlinedTextField(include, { include = it }, label = { Text("Only these chats (empty = all)") }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+            // what "a chat" is depends on the app: a chat in WhatsApp, a sender in Gmail, the title elsewhere (owner 2026-12-03)
+            val kinds = remember(apps) { apps.map { WakeAppKind.of(ctx, it) }.toSet() }
+            val kind = kinds.singleOrNull() ?: if (kinds.isEmpty()) WakeAppKind.CHAT else WakeAppKind.OTHER
+            val (head, only, never, hint) = when (kind) {
+                WakeAppKind.CHAT -> listOf("Chats", "Only these chats (empty = all)", "Never these chats", "Names as the app shows them, separated by commas.")
+                WakeAppKind.MAIL -> listOf("Senders", "Only mail from (empty = everyone)", "Never mail from", "Sender names as the notification shows them, separated by commas.")
+                else -> listOf("From", "Only from (empty = all)", "Never from", "The name or title the notification shows, separated by commas.")
+            }
+            Label(head)
+            OutlinedTextField(include, { include = it }, label = { Text(only) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
             if (suggestions.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -581,9 +590,9 @@ private fun RuleEditor(ctx: Context, base: JSONObject, routines: List<JSONObject
                 }
             }
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(exclude, { exclude = it }, label = { Text("Never these chats") }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
-            Note("Names as the app shows them, separated by commas.")
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(exclude, { exclude = it }, label = { Text(never) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+            Note(hint)
+            if (WakeAppKind.CHAT in kinds || kinds.isEmpty()) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) { Text("Group chats too", fontSize = 15.sp); Note("Off: only one-to-one chats wake Claude.") }
                 WSwitch(checked = groups, onCheckedChange = { groups = it })
             }

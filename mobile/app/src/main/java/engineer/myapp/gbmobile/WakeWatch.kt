@@ -289,18 +289,23 @@ class GbNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         val ctx = applicationContext
-        val listening = WakeState.listening(ctx)
+        // Read: the apps in her Wake Claude rules (they wake Claude) and the apps she allowed in Control other apps
+        // (Claude may read and answer their notifications over MCP, no rule needed; owner 2026-12-03). Nothing else.
+        val ruleApps = WakeState.listening(ctx)
+        val readable = ruleApps + AppControlState.allowed(ctx)
         // cheap first gate: nothing is read from an app the owner did not pick
-        if (sbn.packageName != ctx.packageName && sbn.packageName !in listening) return
+        if (sbn.packageName != ctx.packageName && sbn.packageName !in readable) return
         try {
             val s = NotifExtract.snap(ctx, sbn)
-            val why = WakeRules.skipReason(s, ctx.packageName, listening)
+            val why = WakeRules.skipReason(s, ctx.packageName, readable)
             if (why != null) {
                 if (why == "the owner's own message") remember(ctx, s, null)   // the conversation as it is now, for /v1/notif/list
                 if (s.pkg != ctx.packageName) Log.d(TAG, "skip ${s.pkg}: $why")
                 return
             }
             if (!dedupe.firstTime(WakeRules.signature(s))) return
+            // an allowed app without a rule: kept on the phone for app_notifications, never sent to wake anyone
+            if (s.pkg != ctx.packageName && s.pkg !in ruleApps) { remember(ctx, s, null); return }
             val data = WakeRules.eventData(s)
             val eventId = WakeEvents.enqueue(ctx, "notification", data)
             remember(ctx, s, eventId)
