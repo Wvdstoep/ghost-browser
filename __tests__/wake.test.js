@@ -222,6 +222,27 @@ describe('the chat so far: every wake-up carries the same chat\'s last 24 h', ()
   });
 });
 
+describe('the owner\'s profile', () => {
+  it('every wake-up says who the owner is and who this chat is to them; other chats get no contact line', async () => {
+    const { w, fetchImpl } = setup();
+    ruleOf(w, { bundleSec: 0 });
+    expect(() => w.setProfile({ pronouns: 'it' })).toThrow(/he, she or they/);
+    expect(() => w.setProfile({ contacts: [{ relation: 'x' }] })).toThrow(/chat name/);
+    w.setProfile({ name: 'Carl', pronouns: 'he', style: 'short, lots of emoji', language: 'Dutch', contacts: [{ chat: 'mama', relation: 'my mother', notes: 'call her mam' }] });
+    w.intake(note(), 'dev-1');
+    await w.tick();
+    const text = fetchImpl.calls[0].body.text;
+    expect(text).toMatch(/name Carl · pronouns he\/him .*"his assistant"/);
+    expect(text).toMatch(/How they write: short, lots of emoji/);
+    expect(text).toMatch(/This chat \(Mama\): my mother — call her mam/);
+    const r = w.intake(note({ key: 'k-papa', chat: 'Papa', sender: 'Papa', text: 'Hoi' }), 'dev-1');
+    await w.tick();
+    expect(fetchImpl.calls[1].body.text).not.toMatch(/This chat/);
+    expect(w.context(r.matched[0].runId)).toMatchObject({ owner: { name: 'Carl', pronouns: 'he' }, contact: null });
+    expect(w.profile().contacts).toHaveLength(1);
+  });
+});
+
 describe('the phone\'s test notification', () => {
   it('reaches the server but never makes a run or wakes a routine', async () => {
     const { w, clock, fetchImpl } = setup();

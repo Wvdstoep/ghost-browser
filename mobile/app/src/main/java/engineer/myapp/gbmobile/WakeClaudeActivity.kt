@@ -205,8 +205,8 @@ private fun WakeScreen(ctx: Context, dark: Boolean, resumeTick: Int, tabState: M
                 }
                 if (!access) Button(onClick = { tabState.value = 0 }, shape = RoundedCornerShape(10.dp)) { Text("Set up") }
             }
-            TabRow(selectedTabIndex = tab, containerColor = cs.background, contentColor = accentOn(dark)) {
-                listOf("Setup", "Rules", "Routines", "Runs").forEachIndexed { i, t ->
+            ScrollableTabRow(selectedTabIndex = tab, containerColor = cs.background, contentColor = accentOn(dark), edgePadding = 8.dp) {
+                listOf("Setup", "Rules", "Routines", "Runs", "You").forEachIndexed { i, t ->
                     Tab(selected = tab == i, onClick = { tabState.value = i }, text = { Text(t, fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) })
                 }
             }
@@ -214,6 +214,7 @@ private fun WakeScreen(ctx: Context, dark: Boolean, resumeTick: Int, tabState: M
                 0 -> SetupTab(ctx, access, connected, listening) { listening = it }
                 1 -> RulesTab(ctx, resumeTick) { listening = WakeState.listening(ctx) }
                 2 -> RoutinesTab(ctx)
+                4 -> ProfileTab(ctx)
                 else -> RunsTab(ctx, resumeTick)
             }
         }
@@ -648,6 +649,99 @@ private fun RuleEditor(ctx: Context, base: JSONObject, routines: List<JSONObject
         }) { Text("Delete") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
     )
+}
+
+// ── You (the owner's profile) ───────────────────────────────────────────────────────────────────────
+
+/** One person in the owner's chats: the chat name as the app shows it, who they are to the owner, notes. */
+private class ContactRow(chat: String, relation: String, notes: String) {
+    var chat by mutableStateOf(chat); var relation by mutableStateOf(relation); var notes by mutableStateOf(notes)
+}
+
+@Composable
+private fun ProfileTab(ctx: Context) {
+    val scope = rememberCoroutineScope()
+    var loaded by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var pronouns by remember { mutableStateOf("") }
+    var language by remember { mutableStateOf("") }
+    var about by remember { mutableStateOf("") }
+    var style by remember { mutableStateOf("") }
+    val contacts = remember { mutableStateListOf<ContactRow>() }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saved by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val r = withContext(Dispatchers.IO) { WakeApi.call(ctx, "GET", "/v1/wake/profile") }
+        val p = r.json()?.optJSONObject("profile")
+        if (r.ok && p != null) {
+            name = p.optString("name"); pronouns = p.optString("pronouns"); language = p.optString("language")
+            about = p.optString("about"); style = p.optString("style")
+            contacts.clear()
+            val a = p.optJSONArray("contacts")
+            if (a != null) for (i in 0 until a.length()) a.optJSONObject(i)?.let { contacts.add(ContactRow(it.optString("chat"), it.optString("relation"), it.optString("notes"))) }
+        } else error = r.error()
+        loaded = true
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card {
+            StepHead(null, "Who Claude writes for")
+            Spacer(Modifier.height(6.dp))
+            Note("Every time Claude is woken it reads this: who you are, how you write, and who each person in your chats is to you. So it never calls you \"her\" when you are a \"him\", and it talks to your girlfriend differently than to your boss.")
+        }
+        ErrorLine(error)
+        if (!loaded) { Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant); return@Column }
+        Card {
+            OutlinedTextField(name, { name = it; saved = false }, label = { Text("Your name") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+            Label("You are")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("he" to "He / him", "she" to "She / her", "they" to "They / them").forEach { (v, t) ->
+                    FilterChip(selected = pronouns == v, onClick = { pronouns = if (pronouns == v) "" else v; saved = false }, label = { Text(t) })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(language, { language = it; saved = false }, label = { Text("Your usual language (e.g. Dutch)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(about, { about = it; saved = false }, label = { Text("About you") }, placeholder = { Text("Age, where you live, work, what you like… whatever helps Claude answer as you") },
+                minLines = 3, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(style, { style = it; saved = false }, label = { Text("How you write") }, placeholder = { Text("Short, warm, lots of emoji, never formal, \"haha\" instead of \"lol\"…") },
+                minLines = 3, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+        }
+        Card {
+            StepHead(null, "People in your chats")
+            Spacer(Modifier.height(4.dp))
+            Note("The chat name exactly as the app shows it (* matches anything). Who they are to you, and anything Claude should know.")
+            contacts.forEachIndexed { i, c ->
+                Column(Modifier.fillMaxWidth().padding(top = 10.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)).padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(c.chat, { c.chat = it; saved = false }, label = { Text("Chat name") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f))
+                        IconButton(onClick = { contacts.removeAt(i); saved = false }) { Icon(Icons.Default.Close, contentDescription = "Remove") }
+                    }
+                    OutlinedTextField(c.relation, { c.relation = it; saved = false }, label = { Text("Who they are to you (e.g. my girlfriend)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                    OutlinedTextField(c.notes, { c.notes = it; saved = false }, label = { Text("Notes (nickname, language, topics…)") }, minLines = 2, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { contacts.add(ContactRow("", "", "")); saved = false }, shape = RoundedCornerShape(10.dp)) {
+                Icon(Icons.Default.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add a person")
+            }
+        }
+        Button(enabled = !saving, onClick = {
+            saving = true; error = null
+            scope.launch {
+                val body = JSONObject().put("name", name.trim()).put("pronouns", pronouns).put("language", language.trim())
+                    .put("about", about.trim()).put("style", style.trim())
+                    .put("contacts", org.json.JSONArray().apply { contacts.filter { it.chat.isNotBlank() }.forEach { put(JSONObject().put("chat", it.chat.trim()).put("relation", it.relation.trim()).put("notes", it.notes.trim())) } })
+                val r = withContext(Dispatchers.IO) { WakeApi.call(ctx, "PUT", "/v1/wake/profile", body) }
+                saving = false
+                if (r.ok) saved = true else error = r.error()
+            }
+        }, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) { Text(if (saving) "Saving…" else if (saved) "Saved ✓" else "Save") }
+        Spacer(Modifier.height(30.dp))
+    }
 }
 
 // ── Routines ────────────────────────────────────────────────────────────────────────────────────────
