@@ -3001,6 +3001,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         onSelectTab = { i -> activateTab(i); shellUi.switcherOpen.value = false; shellUi.urlFocused.value = false },
         onCloseTab = { i -> closeTab(i) },
         onOpenDevTools = { shellUi.screen.value = "browser"; shellUi.devToolsOpen.value = true; shellUi.devToolsTab.value = "Console" },
+        onOpenClaudeBrowser = { openClaudeBrowser() },
         onDevToolsSelect = { tab -> inspectDevTools(tab) },
         onDevToolsEvaluate = { code -> evaluateDevTools(code) },
         onClearHistory = { clearHistoryForCurrentProfile() },
@@ -3988,6 +3989,27 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             l.countDown()
         }
         l.await(3, TimeUnit.SECONDS)
+    }
+
+    /*
+     * MENU → CLAUDE'S BROWSER (2026-12-04). The pages Claude opens on this phone live in the service's invisible
+     * browsers (ServiceBrowser), never in the owner's tabs, so the app keeps showing where the owner was. This
+     * shows one of them over everything, the same browser Claude keeps driving, until Hide or Back.
+     */
+    private fun openClaudeBrowser() {
+        val sb = ServiceBrowser.live
+        val list = sb?.sessions().orEmpty().filter { it.second.isNotBlank() && it.second != "about:blank" }
+        if (sb == null || list.isEmpty()) {
+            android.widget.Toast.makeText(this, "Claude has no page open on this phone right now.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val show = { p: String -> if (!sb.show(p)) android.widget.Toast.makeText(this, "That page was just closed.", android.widget.Toast.LENGTH_SHORT).show() }
+        if (list.size == 1) { show(list[0].first); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Claude's browser")
+            .setItems(list.map { (p, url, title) -> "$p · ${title.ifBlank { url }.take(60)}" }.toTypedArray()) { _, i -> show(list[i].first) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     fun runDeviceCommand(path: String, bodyStr: String): String {

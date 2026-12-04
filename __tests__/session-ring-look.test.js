@@ -180,6 +180,23 @@ describe('keys, spots, pictures, files and the console on the device', () => {
     expect(p.calls.find((c) => onPage(c, /_els\[99998\]=/)).body.code).toMatch(/innerWidth\/720/);
     expect(p.calls.find((c) => c.path === '/v1/click').body).toEqual({ index: 99998 });
   });
+  it('taps a spot also after analyze listed the page itself (dom mode), and refuses only a page with no size', async () => {
+    let drawn = true;
+    const { p, ring, s } = ringWith((spec) => {
+      if (spec.path === '/v1/info') return infoOf('https://colab.research.google.com/drive/x');
+      if (onPage(spec, /_els\[99998\]=/)) return drawn ? { x: 30, y: 20, at: 'colab-mobile-menu' } : null;   // the phone answers an error: no answer
+      if (onPage(spec, /\{w:innerWidth\}/)) return { w: 0 };
+      return { ok: true };
+    });
+    s.ring.mode = 'dom';
+    const r = await ring.clickAt(s, 60, 40);
+    expect(r).toMatchObject({ clicked: { x: 60, y: 40 }, at: 'colab-mobile-menu' });
+    expect(p.calls.find((c) => c.path === '/v1/click').body).toEqual({ index: 99998 });
+    drawn = false;
+    const no = await ring.clickAt(s, 60, 40);
+    expect(no.error).toMatch(/has no size right now/);
+    expect(no.error).toMatch(/Claude's browser/);
+  });
   it('lists the pictures and sends a kept file into a file field in pieces', async () => {
     const { p, ring, s } = ringWith((spec) => {
       if (spec.path === '/v1/info') return infoOf();

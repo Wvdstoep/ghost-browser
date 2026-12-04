@@ -696,10 +696,19 @@ function createSessionRing({ run, pickDevice, log = console, now = Date.now, wai
       return done.no || { pressed: true, ...(done.how ? { how: done.how } : {}) };
     },
     /** A tap at a spot of the last screenshot (its pixels), by the app's own tap. */
+    /*
+     * NOT DRAWN WAS A GUESS (2026-12-04). A session whose analyze fell back to the page's own list (mode 'dom':
+     * fewer than 5 things in the on-screen scan, e.g. Colab's notebook) refused every tap at a spot with "not
+     * drawn on its screen" without asking the page. The phone's own browser is an invisible window the size of
+     * the screen: the page HAS a layout and the tap works. So the page is asked; only a page that really has
+     * no size (innerWidth 0) is refused, and then in words that say so.
+     */
     async clickAt(s, x, y) {
-      if (s.ring.mode === 'dom') return { error: `the page on ${s.ring.name} is not drawn on its screen, so there is no spot to tap. Click a numbered element instead.`, onDevice: s.ring.name };
       const spot = await askObj(s, page.spotJs(x, y, s.ring.shotWidth));
-      if (!spot) return { error: `the page on ${s.ring.name} could not be asked. Click a numbered element, or by its text.`, onDevice: s.ring.name };
+      // an answer with an error is no answer to ask(): the page's width says whether it is laid out at all
+      const size = spot ? null : await askObj(s, '({w:innerWidth})');
+      if (!spot && !(size && size.w === 0)) return { error: `the page on ${s.ring.name} could not be asked. Click a numbered element, or by its text.`, onDevice: s.ring.name };
+      if (!spot || spot.error === 'not drawn') return { error: `the page on ${s.ring.name} has no size right now (its browser is not laid out), so there is no spot to tap. Click a numbered element or by its text, or ask the owner to open Claude's browser from the Ghost Browser menu.`, onDevice: s.ring.name };
       if (spot.error === 'outside') return { error: `(${x}, ${y}) is outside the page on the screen: take browser_screenshot and use its pixels.`, onDevice: s.ring.name };
       if (spot.error) return { error: `cannot tap a spot on ${s.ring.name} (${spot.error})`, onDevice: s.ring.name };
       const missed = await tap(s, page.SPOT);

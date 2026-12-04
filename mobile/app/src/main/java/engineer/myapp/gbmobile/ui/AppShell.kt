@@ -245,6 +245,8 @@ class ShellActions(
     val onClearProfileLogin: (engineer.myapp.gb.shared.ProfileCard) -> Unit = {},
     val onDeleteProfile: (engineer.myapp.gb.shared.ProfileCard) -> Unit = {},
     val onOpenDevTools: () -> Unit = {},
+    /** Shows the invisible browser Claude works in on this phone (ServiceBrowser.show), over everything, with Hide. */
+    val onOpenClaudeBrowser: () -> Unit = {},
     val onDevToolsSelect: (String) -> Unit = {},
     val onDevToolsEvaluate: (String) -> Unit = {},
     val onClearHistory: () -> Unit = {},
@@ -653,6 +655,7 @@ private fun OverflowMenu(shell: ShellUi, act: ShellActions) {
                 MenuRowToggle(Icons.Default.DesktopWindows, "Desktop site", shell.desktopMode.value) { act.onCloseMenu(); act.onToggleDesktop() }
                 MenuDivider()
                 MenuRow(Icons.Default.Public, "Browser") { act.onCloseMenu(); act.onNav("browser") }
+                MenuRow(Icons.Default.SmartToy, "Claude's browser") { act.onCloseMenu(); act.onOpenClaudeBrowser() }
                 MenuRow(Icons.Default.Bolt, "Agent") { act.onCloseMenu(); act.onOpenAgent() }
                 MenuRow(Icons.Default.AccountTree, "Flows") { act.onCloseMenu(); act.onNav("flows") }
                 MenuRow(Icons.Default.SwitchAccount, "Profiles") { act.onCloseMenu(); act.onNav("profiles") }

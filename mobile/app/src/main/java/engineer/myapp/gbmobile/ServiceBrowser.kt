@@ -54,7 +54,11 @@ class ServiceBrowser(private val ctx: Context) {
         synchronized(q) { q.addLast(o.put("t", System.currentTimeMillis())); while (q.size > 300) q.removeFirst() }
     }
 
+    init { live = this }
+
     companion object {
+        /** The service's browser, for the app's "Claude's browser" menu item (null until the ring first used it). */
+        @Volatile var live: ServiceBrowser? = null
         val PATHS = setOf("/v1/navigate", "/v1/info", "/v1/content", "/v1/analyze", "/v1/perceive", "/v1/click",
             "/v1/click_text", "/v1/type", "/v1/key", "/v1/scroll", "/v1/screenshot", "/v1/eval", "/v1/console",
             "/v1/file_chooser", "/v1/file_chunk", "/v1/file_pick", "/v1/file_cancel")
@@ -96,6 +100,8 @@ class ServiceBrowser(private val ctx: Context) {
     }
 
     private fun onMain(timeoutS: Long = 10, block: () -> Unit) {
+        // already on the main thread (Hide, the Back key): run it here — waiting for a post to it would block it
+        if (Looper.myLooper() == Looper.getMainLooper()) { try { block() } catch (e: Exception) {}; return }
         val l = CountDownLatch(1)
         main.post { try { block() } catch (e: Exception) {} finally { l.countDown() } }
         l.await(timeoutS, TimeUnit.SECONDS)
@@ -189,7 +195,93 @@ class ServiceBrowser(private val ctx: Context) {
         return true
     }
 
+    /*
+     * CLAUDE'S BROWSER, SHOWN ON REQUEST (owner 2026-12-04: "I can't interact or see what you're doing ... I want a
+     * menu item I can click to open the session you work with ... keep the app showing where I worked").
+     * Every cluster session runs in one of these invisible windows, so the app (which shows the owner's own last
+     * tab) never showed it, and a step only the owner can do (a check, a tap Claude asks for) had no place to
+     * happen. Menu → "Claude's browser" now shows THAT window, the same browser Claude keeps driving, with a bar
+     * on top: which profile and page, and Hide. Hide (or the phone's Back) makes it invisible again; nothing else
+     * in the app changes.
+     */
+    @Volatile var shownProfile: String? = null; private set
+    private var bar: android.view.View? = null
+
+    /** The browsers Claude has on this phone: profile, address, title (main-thread read). */
+    fun sessions(): List<Triple<String, String, String>> {
+        val out = ArrayList<Triple<String, String, String>>()
+        onMain(3) { for ((p, w) in webs) out.add(Triple(p, w.url ?: "", w.title ?: "")) }
+        return out
+    }
+
+    fun show(profile: String): Boolean {
+        val w = webs[profile] ?: return false
+        if (shownProfile != null && shownProfile != profile) hide()
+        onMain {
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dm = ctx.resources.displayMetrics
+            val barH = (56 * dm.density).toInt()
+            val lp = w.layoutParams as WindowManager.LayoutParams
+            lp.flags = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            lp.alpha = 1f; lp.y = barH; lp.height = dm.heightPixels - barH
+            wm.updateViewLayout(w, lp)
+            w.isFocusableInTouchMode = true; w.requestFocus()
+            w.setOnKeyListener { _, code, ev -> if (code == android.view.KeyEvent.KEYCODE_BACK && ev.action == android.view.KeyEvent.ACTION_UP) { hide(); true } else false }
+            val row = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                setBackgroundColor(0xFF0D1117.toInt())
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((14 * dm.density).toInt(), 0, (8 * dm.density).toInt(), 0)
+            }
+            val label = android.widget.TextView(ctx).apply {
+                setTextColor(0xFFE6EDF3.toInt()); textSize = 13f; maxLines = 2
+                text = "Claude's browser · $profile\n${(w.url ?: "").take(80)}"
+            }
+            row.addView(label, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val hideBtn = android.widget.Button(ctx).apply {
+                text = "Hide"; setTextColor(0xFF04130A.toInt()); setBackgroundColor(0xFF3FB950.toInt())
+                setOnClickListener { hide() }
+            }
+            row.addView(hideBtn)
+            val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                       else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            val blp = WindowManager.LayoutParams(dm.widthPixels, barH, type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.OPAQUE)
+            blp.gravity = Gravity.TOP or Gravity.START
+            try { bar?.let { wm.removeView(it) } } catch (e: Exception) {}
+            wm.addView(row, blp); bar = row
+            // the address follows the page while Claude keeps working
+            label.postDelayed(object : Runnable { override fun run() {
+                if (shownProfile != profile) return
+                label.text = "Claude's browser · $profile\n${(w.url ?: "").take(80)}"; label.postDelayed(this, 1500)
+            } }, 1500)
+        }
+        shownProfile = profile
+        return true
+    }
+
+    fun hide() {
+        val p = shownProfile ?: return
+        shownProfile = null
+        val w = webs[p]
+        onMain {
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dm = ctx.resources.displayMetrics
+            try { bar?.let { wm.removeView(it) } } catch (e: Exception) {}
+            bar = null
+            if (w != null) {
+                val lp = w.layoutParams as WindowManager.LayoutParams
+                lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                lp.alpha = 0f; lp.y = 0; lp.height = dm.heightPixels
+                try { wm.updateViewLayout(w, lp) } catch (e: Exception) {}
+                w.setOnKeyListener(null)
+            }
+        }
+    }
+
     fun close() {
+        hide()
         val all = webs.values.toList(); webs.clear(); web = null
         main.post {
             for (w in all) {
