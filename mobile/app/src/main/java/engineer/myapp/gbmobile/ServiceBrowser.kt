@@ -187,7 +187,10 @@ class ServiceBrowser(private val ctx: Context) {
                 PixelFormat.TRANSLUCENT)
             lp.gravity = Gravity.TOP or Gravity.START
             lp.alpha = 0f   // invisible: the owner never sees it, the page still has a full-size layout
-            (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(w, lp)
+            val wmgr = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wmgr.addView(w, lp)
+            // a browser opened while Claude's browser is shown would lie above its bar: put the bar back on top
+            bar?.let { b -> try { val blp = b.layoutParams; wmgr.removeViewImmediate(b); wmgr.addView(b, blp) } catch (e: Exception) {} }
             made = w
         }
         val w = made ?: return false
@@ -260,24 +263,38 @@ class ServiceBrowser(private val ctx: Context) {
         return true
     }
 
+    /*
+     * HIDE ALWAYS HIDES (owner 2026-12-04, app 1.12: "the Claude view can't close or hide, it stays on the home
+     * screen when I open it from the notifications"). 1.12 hid only the one profile it remembered and returned
+     * early when it remembered none, so a view whose state was lost stayed on screen with no way out. Now every
+     * browser of this service is made invisible and untouchable again and the bar is removed, whatever is
+     * remembered; the notification button toggles, so there is always a second way out.
+     */
     fun hide() {
-        val p = shownProfile ?: return
         shownProfile = null
-        val w = webs[p]
         onMain {
             val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val dm = ctx.resources.displayMetrics
-            try { bar?.let { wm.removeView(it) } } catch (e: Exception) {}
+            try { bar?.let { wm.removeViewImmediate(it) } } catch (e: Exception) {}
             bar = null
-            if (w != null) {
-                val lp = w.layoutParams as WindowManager.LayoutParams
-                lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                lp.alpha = 0f; lp.y = 0; lp.height = dm.heightPixels
-                try { wm.updateViewLayout(w, lp) } catch (e: Exception) {}
-                w.setOnKeyListener(null)
+            for (w in webs.values) {
+                try {
+                    val lp = w.layoutParams as WindowManager.LayoutParams
+                    lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                    lp.alpha = 0f; lp.y = 0; lp.height = dm.heightPixels
+                    wm.updateViewLayout(w, lp)
+                    w.setOnKeyListener(null)
+                } catch (e: Exception) {}
             }
         }
+    }
+
+    /** The notification button: shown → hide; hidden → show the page Claude has open. False when there is none. */
+    fun toggle(): Boolean {
+        if (shownProfile != null || bar != null) { hide(); return true }
+        val first = sessions().firstOrNull { it.second.isNotBlank() && it.second != "about:blank" } ?: return false
+        return show(first.first)
     }
 
     fun close() {

@@ -48,16 +48,17 @@ class GbService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(android.R.drawable.ic_menu_view, "Claude's browser", PendingIntent.getService(
+            .addAction(android.R.drawable.ic_menu_view, "Show / hide Claude's browser", PendingIntent.getService(
                 this, 7, Intent(this, GbService::class.java).setAction(ACTION_SHOW_CLAUDE),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .build()
         // "Claude's browser" from the notification: shows the page Claude has open on this phone (ServiceBrowser.show)
+        // a toggle (1.13): shown → hidden, hidden → shown, so the notification is always a way out of the view
         if (intent?.action == ACTION_SHOW_CLAUDE) {
-            val b = browser
-            val first = b?.sessions()?.firstOrNull { it.second.isNotBlank() && it.second != "about:blank" }
-            if (b != null && first != null) b.show(first.first)
-            else android.widget.Toast.makeText(this, "Claude has no page open on this phone right now.", android.widget.Toast.LENGTH_LONG).show()
+            val shown = listOfNotNull(browser, ServiceBrowser.live).distinct().filter { it.shownProfile != null }
+            if (shown.isNotEmpty()) shown.forEach { it.hide() }
+            else if ((browser ?: ServiceBrowser.live)?.toggle() != true)
+                android.widget.Toast.makeText(this, "Claude has no page open on this phone right now.", android.widget.Toast.LENGTH_LONG).show()
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
