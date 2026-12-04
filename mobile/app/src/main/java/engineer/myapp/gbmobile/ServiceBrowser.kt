@@ -208,6 +208,11 @@ class ServiceBrowser(private val ctx: Context) {
      * in the app changes.
      */
     @Volatile var shownProfile: String? = null; private set
+    /** host + start of the path, for the bar: "colab.research.google.com/drive/1kz…" */
+    private fun shortUrl(u: String?): String {
+        val s = (u ?: "").removePrefix("https://").removePrefix("http://").removePrefix("www.")
+        return if (s.length > 42) s.take(41) + "…" else s
+    }
     private var bar: android.view.View? = null
 
     /** The browsers Claude has on this phone: profile, address, title (main-thread read). */
@@ -230,22 +235,25 @@ class ServiceBrowser(private val ctx: Context) {
             wm.updateViewLayout(w, lp)
             w.isFocusableInTouchMode = true; w.requestFocus()
             w.setOnKeyListener { _, code, ev -> if (code == android.view.KeyEvent.KEYCODE_BACK && ev.action == android.view.KeyEvent.ACTION_UP) { hide(); true } else false }
-            val row = android.widget.LinearLayout(ctx).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                setBackgroundColor(0xFF0D1117.toInt())
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding((14 * dm.density).toInt(), 0, (8 * dm.density).toInt(), 0)
-            }
+            /*
+             * HIDE STAYS ON SCREEN (owner 2026-12-04, 1.13): with a long Colab address the label pushed the Hide button
+             * out of the bar. Now the button has a fixed place at the right edge, and the address is one line, cut
+             * with "…" in the space left of it.
+             */
+            val btnW = (96 * dm.density).toInt()
+            val row = android.widget.FrameLayout(ctx).apply { setBackgroundColor(0xFF0D1117.toInt()) }
             val label = android.widget.TextView(ctx).apply {
                 setTextColor(0xFFE6EDF3.toInt()); textSize = 13f; maxLines = 2
-                text = "Claude's browser · $profile\n${(w.url ?: "").take(80)}"
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                text = "Claude's browser · $profile\n${shortUrl(w.url)}"
             }
-            row.addView(label, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(label, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL or Gravity.START).apply { leftMargin = (14 * dm.density).toInt(); rightMargin = btnW + (12 * dm.density).toInt() })
             val hideBtn = android.widget.Button(ctx).apply {
                 text = "Hide"; setTextColor(0xFF04130A.toInt()); setBackgroundColor(0xFF3FB950.toInt())
                 setOnClickListener { hide() }
             }
-            row.addView(hideBtn)
+            row.addView(hideBtn, android.widget.FrameLayout.LayoutParams(btnW, android.view.ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
             val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
             val blp = WindowManager.LayoutParams(dm.widthPixels, barH, type,
@@ -256,7 +264,7 @@ class ServiceBrowser(private val ctx: Context) {
             // the address follows the page while Claude keeps working
             label.postDelayed(object : Runnable { override fun run() {
                 if (shownProfile != profile) return
-                label.text = "Claude's browser · $profile\n${(w.url ?: "").take(80)}"; label.postDelayed(this, 1500)
+                label.text = "Claude's browser · $profile\n${shortUrl(w.url)}"; label.postDelayed(this, 1500)
             } }, 1500)
         }
         shownProfile = profile
