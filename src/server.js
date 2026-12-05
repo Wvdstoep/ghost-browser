@@ -1129,7 +1129,9 @@ app.post('/v1/sessions/:id/navigate', async (req, res) => {
 app.get('/v1/sessions/:id/analyze', async (req, res) => {
   try {
     const s = mine(req);
-    if (s.ring) return res.json(await sessionRing.analyze(s));
+    // the screen dataset (screenSet.js): a read page may be kept for the screen model, after the answer went out
+    if (s.ring) { res.json(await sessionRing.analyze(s)); screenSet.maybeCapture(s).catch(() => {}); return; }
+    res.on('finish', () => { screenSet.maybeCapture(s).catch(() => {}); });
     const analysis = await analyzePage(s.page);
     // Kept so a click by index has something to resolve against, with the url and scroll position
     // it was taken at — a click against a stale analysis is a click in the wrong place.
@@ -1648,6 +1650,26 @@ const sessionRing = require('./sessionRing').createSessionRing({
   log,
 });
 const ringOwners = (req) => [req && req.client && req.client.owner, consoleOwner()];
+/*
+ * THE SCREEN DATASET (screenSet.js, owner 2026-12-05: a model that finds a page's controls by sight, because
+ * platforms scramble their element names against bots). Every page read may be kept — blurred, controls boxed —
+ * and sent to the owner's screens app. Off until screens_setup gives the app's address and key.
+ */
+const screenSet = require('./screenSet').createScreenSet({ settings: () => settingsStore.read(), ring: sessionRing, log });
+app.get('/v1/screens/status', authed, (_req, res) => res.json(screenSet.status()));
+app.put('/v1/screens/settings', authed, (req, res) => {
+  try {
+    const b = req.body || {};
+    const patch = {};
+    if (typeof b.on === 'boolean') patch.screenSetOn = b.on;
+    if (typeof b.url === 'string') patch.screenSetUrl = b.url;
+    if (typeof b.key === 'string') patch.screenSetKey = b.key;
+    if (b.everySec !== undefined) patch.screenSetEverySec = b.everySec;
+    if (typeof b.skipHosts === 'string') patch.screenSetSkipHosts = b.skipHosts;
+    settingsStore.write({ ...settingsStore.read(), ...patch });
+    res.json(screenSet.status());
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 /* APP CONTROL (appControl.js, 2026-12-02): the owner's phone drives its other Android apps; POST /v1/apps/:op. */
 require('./appControl').mountAppControl(app, authed, { deviceHub, owners: (req) => ringOwners(req), log });
 /* WAKE CLAUDE (wake.js, 2026-12-03): a notification on the owner's phone wakes the owner's claude.ai routine, by the owner's

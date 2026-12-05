@@ -110,6 +110,16 @@ const DEFAULTS = {
    * reads someone else's console and files the numbers as ours. Unset means report and stop.
    */
   googleAccountEmail: '',
+  /*
+   * THE SCREEN DATASET (screenSet.js, 2026-12-05). Off until the owner points it at their screens app: every page
+   * read is then kept (blurred, controls boxed) for training a model that finds controls by sight. The key is the
+   * app's ingest key and, like the other keys here, never comes back out.
+   */
+  screenSetOn: false,
+  screenSetUrl: '',
+  screenSetKey: null,
+  screenSetEverySec: 20,
+  screenSetSkipHosts: '',
 };
 
 function read() {
@@ -160,6 +170,16 @@ function write(input = {}) {
     out.browserProfile = input.browserProfile.trim().replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
   }
   if (Number.isFinite(input.maxSteps)) out.maxSteps = Math.max(5, Math.min(300, Math.round(input.maxSteps)));
+  if (typeof input.screenSetOn === 'boolean') out.screenSetOn = input.screenSetOn;
+  if (typeof input.screenSetUrl === 'string') {
+    const u = input.screenSetUrl.trim().replace(/\/+$/, '');
+    if (u && !/^https:\/\/[^\s/]+(\/[^\s]*)?$/.test(u)) throw new Error('The screens app address must be an https:// address.');
+    out.screenSetUrl = u;
+  }
+  if (input.screenSetKey === null || input.screenSetKey === '') out.screenSetKey = null;
+  else if (typeof input.screenSetKey === 'string' && input.screenSetKey.trim()) out.screenSetKey = input.screenSetKey.trim().slice(0, 200);
+  if (Number.isFinite(Number(input.screenSetEverySec)) && input.screenSetEverySec !== null && input.screenSetEverySec !== '') out.screenSetEverySec = Math.max(5, Math.min(3600, Math.round(Number(input.screenSetEverySec))));
+  if (typeof input.screenSetSkipHosts === 'string') out.screenSetSkipHosts = input.screenSetSkipHosts.trim().slice(0, 2000);
 
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(out, null, 2), { mode: 0o600 });
@@ -175,6 +195,8 @@ function redacted() {
     /* The backups are keys too. The spread above carried them to every screen that asked. */
     llmKeys: undefined,
     gpuKey: undefined,
+    screenSetKey: undefined,
+    screenSetKeySet: !!s.screenSetKey,
     gpuKeySet: !!s.gpuKey,
     gpuKeyHint: s.gpuKey ? `…${String(s.gpuKey).slice(-4)}` : null,
     keySet: !!s.llmKey,

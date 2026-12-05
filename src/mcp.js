@@ -39,6 +39,8 @@ const tools = [
   ['browser_upload_file', 'Put a kept file (fileId from browser_save_file or browser_save_image) into a numbered upload button or file field from the most recent analysis, e.g. a product photo as a reference image.', { sessionId: id, index: { type: 'integer', minimum: 1 }, fileId: string('fileId from browser_save_file or browser_save_image.') }, ['sessionId', 'index', 'fileId']],
   ['browser_file', 'Show a kept picture (fileId from browser_save_image).', { fileId: string('fileId from browser_save_image.') }, ['fileId']],
   ['watcher_feed', "Read a watcher's feed: what it found, newest and most urgent first, deduped across passes. A sources watcher also returns how each source stood on its last read (ok, blocked, thin, timeout).", { watcherId: string('The watcher (automation) id.'), limit: { type: 'integer', minimum: 1 } }, ['watcherId']],
+  ['screens_status', 'The screen dataset (screenSet.js): whether this Ghost Browser keeps the pages it reads for the screen model (a model that finds controls by sight), where it sends them, and how many it sent, skipped and failed.', {}, []],
+  ['screens_setup', "Turn the screen dataset on or off and point it at the owner's screens app: url = the app's https address, key = the app's ingest key (from its Connect page; never shown back). Every page read is then kept: the screenshot with ALL text and pictures blurred, and the box and kind of every control on it. Sign-in, payment and bank pages and pages with a password field are never kept.", { on: { type: 'boolean' }, url: string('The screens app address, e.g. https://gb-screens.<account>.my-app.engineer.'), key: string("The app's ingest key."), everySec: { type: 'integer', minimum: 5, maximum: 3600 }, skipHosts: string('Hosts never to keep, comma separated (their subdomains too).') }, []],
   ['egress_check', 'Where this server leaves the internet: {ip, country, org, via}. A sources watcher reads its pages from exactly this address, never through a device or the tailnet; browserExit says where browser sessions leave, which is a different path.', {}, []],
   ['browser_status', 'Where a session is now and whether the human check of a site ("verify you are human") is still up. After a check the owner is sent a notification on their phone; call this to see when it is solved instead of waiting blind.', { sessionId: id }, ['sessionId']],
   ['browser_wait_for', 'Wait until a text appears on the page (at most 60 s), then say where: the address, and the link nearest to that text, e.g. the own link of the new post after Post, or of a comment after Reply.', { sessionId: id, text: string('The text to wait for.'), timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 } }, ['sessionId', 'text']],
@@ -92,7 +94,7 @@ const tools = [
       cbwSector: { type: 'string', enum: ['', 'ja', 'nee'], description: 'Is it in a sector of the Cyberbeveiligingswet (NIS2)? Only then can security findings be legal duties (medium/large companies).' } }, ['id']],
 ].map(([name, description, properties, required]) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
-  annotations: { readOnlyHint: ['maps_search', 'browser_list', 'browser_profiles', 'browser_analyze', 'browser_console', 'browser_read', 'browser_extract_product', 'browser_screenshot', 'browser_images', 'browser_file', 'watcher_feed', 'egress_check', 'browser_status', 'browser_wait_for', 'compliance_list_companies', 'compliance_get_company', 'app_status', 'app_list', 'app_read', 'app_screenshot', 'app_wait_for', 'wake_context', 'app_notifications'].includes(name),
+  annotations: { readOnlyHint: ['maps_search', 'browser_list', 'browser_profiles', 'browser_analyze', 'browser_console', 'browser_read', 'browser_extract_product', 'browser_screenshot', 'browser_images', 'browser_file', 'watcher_feed', 'egress_check', 'screens_status', 'browser_status', 'browser_wait_for', 'compliance_list_companies', 'compliance_get_company', 'app_status', 'app_list', 'app_read', 'app_screenshot', 'app_wait_for', 'wake_context', 'app_notifications'].includes(name),
     destructiveHint: ['browser_click', 'browser_type', 'browser_upload_file', 'browser_press_key', 'browser_click_at', 'app_tap', 'app_type', 'app_swipe', 'app_key', 'app_notification_reply'].includes(name), openWorldHint: true },
 }));
 
@@ -181,6 +183,8 @@ function createHandler({ requestApi, toolset = tools, complianceConnected = () =
           browser_file: ['GET', `/v1/files/${encodeURIComponent(String(args.fileId))}/b64`],
           watcher_feed: ['GET', `/v1/watchers/${encodeURIComponent(String(args.watcherId))}/feed${args.limit ? `?limit=${Number(args.limit)}` : ''}`],
           egress_check: ['GET', '/v1/egress'],
+          screens_status: ['GET', '/v1/screens/status'],
+          screens_setup: ['PUT', '/v1/screens/settings', pick(args, ['on', 'url', 'key', 'everySec', 'skipHosts'])],
           watcher_run: ['POST', `/v1/workflows/${encodeURIComponent(String(args.watcherId))}/run`, {}],
           maps_search: ['POST', '/v1/maps/search', { business: args.business, city: args.city, country: args.country, language: args.language, categoryTerms: args.categoryTerms, limit: Math.min(10, Number(args.limit) || 10) }],
           browser_status: ['GET', `${base}/status`],

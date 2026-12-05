@@ -808,6 +808,8 @@ function createSessionRing({ run, pickDevice, log = console, now = Date.now, wai
       const here = await info(s);
       return { url: here.url, onDevice: s.ring.name };
     },
+    /** One page script on the device (/v1/eval, the app JSON-wraps the value): screenSet.js reads the controls with it. */
+    async evalJs(s, code, ms = 20000) { return call(s, '/v1/eval', { code }, ms); },
     /** { type, data }: the app's own screen sends PNG, the service browser a scaled JPEG. */
     async screenshot(s) {
       const r = await call(s, '/v1/screenshot', {}, 60000);
