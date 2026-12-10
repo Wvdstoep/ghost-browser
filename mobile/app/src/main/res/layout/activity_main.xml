@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S6: the whole UI is Compose (see ui/AppShell.kt). This bare root only hosts the Compose views
+     and the hidden control/API WebViews the browser engine adds in code. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg" />

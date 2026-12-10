@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compliance-APK</title>
+<style>
+  :root{--bg:#0f1115;--card:#171a21;--line:#252a34;--ink:#e8eaee;--dim:#9aa3b2;--good:#3fb950}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.5 "IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header{padding:22px 16px 14px;border-bottom:1px solid var(--line)}
+  h1{margin:0;font-size:20px;font-weight:650}
+  main{padding:18px 16px 60px;max-width:720px}
+  .note{color:var(--dim);font-size:13px;margin:0 0 14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 15px;margin-bottom:14px}
+  label{display:block;font-size:13px;color:var(--dim);margin:8px 0 4px}
+  input{font:inherit;color:var(--ink);background:#20242d;border:1px solid var(--line);border-radius:7px;padding:8px 10px;width:100%}
+  button{font:inherit;color:var(--ink);background:#20242d;border:1px solid var(--line);border-radius:7px;padding:7px 13px;cursor:pointer;margin-top:12px}
+  button.go{border-color:#24502c;color:var(--good)}
+  button.danger{border-color:#57302f;color:#f0b3b3}
+  .ok{color:var(--good)}
+  .err{background:#2a1a1a;border:1px solid #57302f;color:#f0b3b3;padding:10px 13px;border-radius:8px;margin-bottom:14px}
+</style>
+</head>
+<body>
+<header><h1>Compliance-APK</h1></header>
+<main>
+  <p class="note">Connect this browser to your compliance scanner. Your AI then gets five tools: scan a site,
+    run the full accessibility test in this browser, list companies, open one, and update one. Copy the
+    API token from <a href="https://nis2-wegwijzer.nl/admin/settings" target="_blank" rel="noopener" style="color:var(--good)">nis2-wegwijzer.nl → beheer → Instellingen</a> (Toon token / Kopieer token) and paste it here. It is kept on this browser only and
+    is never shown again, not to you and not to the AI.</p>
+  <div id="err"></div>
+  <div class="card" id="state">loading…</div>
+  <form class="card" id="connect">
+    <label for="token">API token</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <label for="base">Address of the app</label>
+    <input id="base" value="https://nis2-wegwijzer.nl">
+    <button class="go" type="submit">Connect</button>
+  </form>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, opts){
+  const r = await fetch(path, Object.assign({credentials:'include', headers:{'content-type':'application/json'}}, opts||{}));
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(d.error || (path + ' -> ' + r.status));
+  return d;
+}
+function showErr(m){ $('err').innerHTML = m ? '<div class="err">'+esc(m)+'</div>' : ''; }
+function render(st){
+  $('state').innerHTML = st.connected
+    ? '<span class="ok">Connected</span> to '+esc(st.baseUrl)+'<br><button class="danger" id="off">Disconnect</button>'
+    : 'Not connected.';
+  const off = $('off'); if (off) off.onclick = async () => { if(!confirm('Disconnect Compliance-APK?')) return;
+    try { render(await api('/v1/compliance/connect', {method:'DELETE'})); } catch(e){ showErr(e.message); } };
+}
+async function load(){ try { showErr(''); render(await api('/v1/compliance/status')); } catch(e){ showErr(e.message); } }
+$('connect').addEventListener('submit', async (ev) => {
+  ev.preventDefault(); showErr('');
+  try { render(await api('/v1/compliance/connect', {method:'POST', body: JSON.stringify({token: $('token').value, baseUrl: $('base').value})}));
+    $('token').value = ''; } catch(e){ showErr(e.message); }
+});
+load();
+</script>
+</body>
+</html>
