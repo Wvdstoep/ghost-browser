@@ -150,3 +150,57 @@ describe('the agent reaches only the public internet', () => {
     await expect(agent.publicOnly(u)).rejects.toThrow();
   });
 });
+
+// ── Phase 1 (2026-12-27): machines and connectors are not the owner; every sensitive action is on the record ──
+describe('F8: a machine token reaches only the routes a training node uses', () => {
+  const server = src('server.js');
+  const NODE_PATHS = new Function('return ' + server.match(/const NODE_PATHS = (\/.*\/);/)[1])();
+  it.each(['/v1/device/register', '/v1/device/poll', '/v1/device/result', '/v1/device/log', '/v1/training/state', '/v1/training/rounds/r1/end', '/v1/training/adapters/abc', '/v1/training/script/train_round.py'])('lets a machine reach %s', (p) => {
+    expect(NODE_PATHS.test(p)).toBe(true);
+  });
+  it.each(['/v1/sessions', '/mcp', '/v1/tokens', '/v1/recon/scan', '/v1/agent/settings', '/v1/device/auth', '/v1/device/tokens', '/v1/training/nodes', '/v1/training/nodes/modal', '/v1/training/nodes/modal/start', '/v1/audit', '/api/auth/reset', '/v1/device/register/../../tokens'])('refuses a machine %s', (p) => {
+    expect(NODE_PATHS.test(p)).toBe(false);
+  });
+  it('is enforced once, before the routes, for header, x-api-key and ?key alike, and the sockets refuse a machine', () => {
+    const at = server.indexOf("a machine token reaches only the device and training routes");
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(server.indexOf("app.get('/v1/tokens'"));
+    expect(at).toBeLessThan(server.indexOf("app.use('/v1/sessions', authed)"));
+    expect(server).toMatch(/const presentedKey = \(req\) => [^\n]*authorization[^\n]*x-api-key[^\n]*req\.query && req\.query\.key/);
+    expect(server.match(/found && found\.scope !== 'node' \? \{ owner: found\.owner \} : null/g)).toHaveLength(2);
+  });
+});
+
+describe('F8: only the owner administers credentials, scope and the data-routing settings', () => {
+  const server = src('server.js');
+  it('owner = console and no scope: a connector (console, scope connector) is not the owner', () => {
+    expect(server).toMatch(/const isOwner = \(c\) => !!\(c && c\.console && !c\.scope\);/);
+    expect(server).not.toMatch(/if \(!req\.client \|\| !req\.client\.console\) return res\.status\(403\)/);
+    expect(server.match(/if \(!isOwner\(req\.client\)\) return res\.status\(403\)/g).length).toBeGreaterThanOrEqual(4);   // tokens, scope x2, audit
+    expect(server).toMatch(/assertReachable\(target, \{ console: isOwner\(req\.client\) \}\)/);   // a connector does not bypass the recon scope
+  });
+  it('the account reset takes the deployment key only, never a device, connector, machine or minted token', () => {
+    expect(server).toMatch(/const resetBy = presented && keys\.get\(presented\);\n\s*if \(!resetBy \|\| resetBy\.device \|\| resetBy\.tokenId\) \{/);
+  });
+  it('model host and key, auto-act, screenshots, public address and GPU credentials change only for the owner or the deployment key', () => {
+    const re = new Function('return ' + server.match(/const SENSITIVE_SETTINGS = (\/.*\/);/)[1])();
+    for (const k of ['llmHost', 'llmKey', 'llmModel', 'autoAct', 'autopilot', 'gpuOwner', 'gpuKey', 'modalTokenSecret', 'publicUrl', 'screenSetUrl', 'screenSetKey', 'screenSetOn', 'routeThroughTailnet', 'singleBrowser', 'browserProfile']) expect(re.test(k), k).toBe(true);
+    for (const k of ['maxSteps', 'timezone', 'screenSetEverySec']) expect(re.test(k), k).toBe(false);
+    const put = server.slice(server.indexOf("app.put('/v1/agent/settings'"), server.indexOf("app.put('/v1/agent/settings'") + 600);
+    expect(put.indexOf('!trustedCaller(req.client)')).toBeLessThan(put.indexOf('settingsStore.write(body)'));
+    expect(server).toMatch(/const trustedCaller = \(c\) => isOwner\(c\) \|\| !!\(c && c\.owner && !c\.device && !c\.tokenId && !c\.watchKey && !c\.scope && !c\.console\);/);
+  });
+});
+
+describe('F5/F7: sensitive actions are recorded in the hash chain', () => {
+  const server = src('server.js');
+  it.each(['token.mint', 'token.revoke', 'auth.login', 'auth.sso', 'auth.reset', 'device.enroll', 'device.revoke', 'recon.scope.add', 'recon.scope.remove', 'recon.scan', 'recon.refused', 'settings.change', "act.' + decision"])('records %s', (action) => {
+    expect(server).toContain(`'${action}`);
+  });
+  it('a recon result goes in by the hash of its content; the owner reads the log with its verification', () => {
+    expect(server).toMatch(/audit\(req, 'recon\.scan', \{ target, detail: \{ evidence: auditLog\.evidenceHash\(result\) \} \}\)/);
+    const get = server.slice(server.indexOf("app.get('/v1/audit'"), server.indexOf("app.get('/v1/audit'") + 400);
+    expect(get).toMatch(/if \(!isOwner\(req\.client\)\) return res\.status\(403\)/);
+    expect(get).toMatch(/verify: auditLog\.verify\(\)/);
+  });
+});

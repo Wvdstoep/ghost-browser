@@ -32,7 +32,7 @@ describe('the socket doors say who is at them', () => {
 
   /* A program is a program: a key still identifies only as its owner. */
   it('a key is never mistaken for the console', () => {
-    expect(server).toMatch(/return found \? \{ owner: found\.owner \} : null;/);
+    expect(server).toMatch(/return found && found\.scope !== 'node' \? \{ owner: found\.owner \} : null;/);   // and never a machine (audit 2026-12-27)
     expect(server).not.toMatch(/owner: found\.owner, console/);
   });
 });

@@ -87,8 +87,8 @@ describe('the agent tools', () => {
 describe('the wiring in server.js', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   it('guards both recon routes, the workflow recon step and the operator recon object', () => {
-    expect(src).toMatch(/app\.post\('\/v1\/recon\/scan'[\s\S]{0,400}await reconScope\.assertReachable\(target, \{ console: !!req\.client\.console \}\)/);
-    expect(src).toMatch(/app\.post\('\/v1\/recon\/session-probe'[\s\S]{0,500}await reconScope\.assertReachable\(\[loginUrl, passwordChangeUrl, protectedUrl\]/);
+    expect(src).toMatch(/app\.post\('\/v1\/recon\/scan'[\s\S]{0,400}await reconScope\.assertReachable\(target, \{ console: isOwner\(req\.client\) \}\)/);
+    expect(src).toMatch(/app\.post\('\/v1\/recon\/session-probe'[\s\S]{0,500}await reconScope\.assertReachable\(\[loginUrl, passwordChangeUrl, protectedUrl\], \{ console: isOwner\(req\.client\) \}\)/);
     expect(src).toMatch(/function makeRunRecon\(\)[\s\S]{0,600}await require\('\.\/recon\/scope'\)\.assertReachable\(parsed\.origin\)/);
     expect(src).toMatch(/recon: require\('\.\/recon\/scope'\)\.guardRecon\(\{/);
   });
@@ -99,7 +99,7 @@ describe('the wiring in server.js', () => {
   it('lets only the signed-in owner change the scope', () => {
     const post = src.match(/app\.post\('\/v1\/recon\/scope'[\s\S]{0,200}/)[0];
     const del = src.match(/app\.delete\('\/v1\/recon\/scope'[\s\S]{0,200}/)[0];
-    expect(post).toMatch(/!req\.client\.console\) return res\.status\(403\)/);
-    expect(del).toMatch(/!req\.client\.console\) return res\.status\(403\)/);
+    expect(post).toMatch(/if \(!isOwner\(req\.client\)\) return res\.status\(403\)/);   // not a connector (audit 2026-12-27)
+    expect(del).toMatch(/if \(!isOwner\(req\.client\)\) return res\.status\(403\)/);
   });
 });

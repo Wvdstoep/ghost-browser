@@ -175,6 +175,30 @@ app.get('/v1/config', (_req, res) => res.json({
 const bearer = auth(keys);
 const deviceTokens = require('./deviceTokens'); try { deviceTokens.load(keys, log); } catch (e) { log.warn(`[device-token] load: ${e.message}`); }
 
+/*
+ * A MACHINE REACHES ONLY WHAT IT USES (security audit 2026-12-27, F8). A rented GPU worker (Modal, RunPod) holds a
+ * device token of scope "node" (deviceTokens.js). It registers as a device, takes and answers calls, logs, and
+ * reads/writes training rounds; nothing else. Here, before every route that follows, so no route can forget it:
+ * not the sessions (the signed-in browser), not /mcp, not the tokens, not the account reset, not the machines'
+ * own management (/v1/training/nodes, which holds the Modal secret).
+ */
+const NODE_PATHS = /^\/v1\/(device\/(register|poll|result|log)$|training\/(?!nodes(\/|$)))/;
+const presentedKey = (req) => String(req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim() || String(req.get('x-api-key') || '').trim() || String((req.query && req.query.key) || '').trim();
+app.use((req, res, next) => {
+  const k = presentedKey(req);
+  if (!k || !k.startsWith(deviceTokens.PREFIX)) return next();
+  const c = keys.get(k);
+  if (c && c.scope === 'node' && !NODE_PATHS.test(req.path)) return res.status(403).json({ error: 'a machine token reaches only the device and training routes' });
+  return next();
+});
+/** The person who owns this browser, at their console or on their own device: not a connector, not a machine. */
+const isOwner = (c) => !!(c && c.console && !c.scope);
+/** The owner, or the deployment's own API key (the platform's services): not a minted token, connector, machine or watch key. */
+const trustedCaller = (c) => isOwner(c) || !!(c && c.owner && !c.device && !c.tokenId && !c.watchKey && !c.scope && !c.console);
+/* Every sensitive action, hash-chained (auditLog.js, audit 2026-12-27 F5). Never throws, never blocks the action. */
+const auditLog = require('./auditLog');
+const audit = (req, action, opts = {}) => auditLog.record(action, { actor: auditLog.actorOf(req && req.client), ...opts });
+
 /* The address the outside reaches this browser at, remembered from every request through the front door:
    links handed to a connector (a film's mp4Url) are built from it (publicAddress.js). */
 const publicAddress = require('./publicAddress').makePublicAddress({ read: () => settingsStore.read(), write: (v) => settingsStore.write(v), log });
@@ -187,7 +211,11 @@ require('./mcp').mount(app, { keys, requestApi: require('./mcp').localApi(PORT),
    own session, and the access token is a device login for them — same map, same revoke. */
 mcpOauth.mount(app, {
   accounts, log,
-  mintToken: (owner, client) => deviceTokens.mint(keys, { owner, ...mcpOauth.connectorDevice(client) }).token,
+  mintToken: (owner, client) => {
+    const rec = deviceTokens.mint(keys, { owner, ...mcpOauth.connectorDevice(client) });
+    auditLog.record('device.enroll', { actor: { owner, via: 'console' }, target: rec.deviceId, detail: { name: rec.name, scope: rec.scope } });
+    return rec.token;
+  },
 });
 
 /*
@@ -242,8 +270,12 @@ app.post('/api/auth/login', (req, res) => {
     const rec = accounts.login(req.body?.username, req.body?.password);
     const { token, exp } = accounts.issue(rec);
     accounts.setCookie(res, token, exp);
+    auditLog.record('auth.login', { actor: { owner: rec.username, via: 'password' }, detail: { ip: req.ip } });
     res.json({ username: rec.username });
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  } catch (e) {
+    auditLog.record('auth.login', { outcome: 'refused', actor: { owner: String(req.body?.username || '').slice(0, 80), via: 'password' }, detail: { ip: req.ip, why: e.message } });
+    res.status(e.status || 500).json({ error: e.message });
+  }
 });
 
 /*
@@ -293,6 +325,7 @@ app.post('/api/auth/sso', (req, res) => {
     }
     const { token, exp } = accounts.issue(rec);
     accounts.setCookie(res, token, exp);
+    auditLog.record('auth.sso', { actor: { owner: rec.username, via: 'sso' }, detail: { ip: req.ip } });
     res.json({ username: rec.username, via: 'leadflow' });
   } catch (e) {
     res.status(e.status || 401).json({ error: e.message });
@@ -395,10 +428,15 @@ app.get('/v1/admin/tenants-overview', superadminGate, async (req, res) => {
  */
 app.post('/api/auth/reset', (req, res) => {
   const presented = (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim() || req.get('x-api-key') || '';
-  if (!presented || !keys.get(presented)) {
+  /* The deployment's own API key only (audit 2026-12-27): a device, connector, machine or minted token resolved
+     here too, so a rented GPU worker could clear the owner's account. */
+  const resetBy = presented && keys.get(presented);
+  if (!resetBy || resetBy.device || resetBy.tokenId) {
+    auditLog.record('auth.reset', { outcome: 'refused', actor: resetBy ? auditLog.actorOf(resetBy) : { via: 'none' }, detail: { ip: req.ip } });
     return res.status(401).json({ error: 'this needs the API key — it is in the app\'s environment as API_KEYS' });
   }
   const had = accounts.reset();
+  auditLog.record('auth.reset', { actor: auditLog.actorOf(resetBy), detail: { ip: req.ip, had } });
   accounts.clearCookie(res);
   res.json({ reset: had, needsSignup: true });
 });
@@ -457,18 +495,29 @@ function watchOrAuthed(scope) {
 /* Settings → API tokens. The signed-in owner only: a key — environment, minted or watch — is refused,
    so a token handed to a script can never mint itself a successor or revoke the owner's others. */
 function ownerOnly(req, res, next) {
-  if (!req.client || !req.client.console) return res.status(403).json({ error: 'only the signed-in owner can manage API tokens, from the console' });
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can manage API tokens, from the console' });
   return next();
 }
 app.get('/v1/tokens', authed, ownerOnly, (req, res) => res.json({ tokens: apiTokens.list() }));
 app.post('/v1/tokens', authed, ownerOnly, (req, res) => {
-  try { res.json(apiTokens.mint((req.body || {}).name)); }
+  try { const t = apiTokens.mint((req.body || {}).name, { expiresInDays: (req.body || {}).expiresInDays }); audit(req, 'token.mint', { target: t.tokenId, detail: { name: t.name, expiresAt: t.expiresAt || 0 } }); res.json(t); }
   catch (e) { res.status(500).json({ error: 'could not store the token: ' + e.message }); }
 });
 app.delete('/v1/tokens/:id', authed, ownerOnly, (req, res) => {
   const ok = apiTokens.revoke(String(req.params.id));
   if (!ok) return res.status(404).json({ error: 'no such token' });
+  audit(req, 'token.revoke', { target: String(req.params.id) });
   res.json({ revoked: true });
+});
+
+/*
+ * THE AUDIT LOG, READ (audit 2026-12-27). The owner only: what was done, by whom (console, device, connector,
+ * machine, token, key), and whether the chain still verifies. `last` is the newest hash; keeping it somewhere else
+ * is what makes a rewrite of the whole chain detectable.
+ */
+app.get('/v1/audit', authed, (req, res) => {
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can read the audit log' });
+  res.json({ verify: auditLog.verify(), entries: auditLog.list({ limit: req.query.limit, action: String(req.query.action || '') }) });
 });
 
 app.use('/v1/sessions', authed);
@@ -1827,6 +1876,7 @@ app.post('/v1/device/auth', authed, (req, res) => {
   const b = req.body || {};
   const rec = deviceTokens.mint(keys, { owner, deviceId: b.deviceId, name: b.name });
   log.info(`[device-token] enrolled "${rec.name}" for ${owner}`);
+  audit(req, 'device.enroll', { target: rec.deviceId, detail: { name: rec.name, scope: rec.scope || 'device' } });
   res.json({ ok: true, token: rec.token, deviceId: rec.deviceId, name: rec.name, owner });
 });
 const mobileAuth = require('./mobileAuth').makeMobileAuth({ mintDevice: (input) => deviceTokens.mint(keys, input) });
@@ -1841,7 +1891,11 @@ app.post('/api/auth/device-token', (req, res) => {
   catch (e) { fail(res, e); }
 });
 app.get('/v1/device/tokens', authed, (req, res) => res.json({ devices: deviceTokens.list(req.client && req.client.owner) }));
-app.delete('/v1/device/tokens/:deviceId', authed, (req, res) => res.json({ revoked: deviceTokens.revoke(keys, req.client && req.client.owner, req.params.deviceId) }));
+app.delete('/v1/device/tokens/:deviceId', authed, (req, res) => {
+  const revoked = deviceTokens.revoke(keys, req.client && req.client.owner, req.params.deviceId);
+  if (revoked) audit(req, 'device.revoke', { target: String(req.params.deviceId) });
+  res.json({ revoked });
+});
 
 
 // --- On-device run journals (S1). A flow executed LOCALLY on a phone/desktop node POSTs its journal
@@ -1951,20 +2005,25 @@ app.post('/v1/platforms/:key/note', authed, (req, res) => {
 const reconScope = require('./recon/scope');
 app.get('/v1/recon/scope', authed, (_req, res) => res.json(reconScope.list()));
 app.post('/v1/recon/scope', authed, (req, res) => {
-  if (!req.client || !req.client.console) return res.status(403).json({ error: 'only the signed-in owner can change the recon scope, from the console' });
-  try { res.json({ declared: reconScope.add((req.body || {}).domain, { note: (req.body || {}).note, by: req.client.owner }) }); } catch (e) { fail(res, e); }
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can change the recon scope, from the console' });
+  try { const declared = reconScope.add((req.body || {}).domain, { note: (req.body || {}).note, by: req.client.owner }); audit(req, 'recon.scope.add', { target: (req.body || {}).domain }); res.json({ declared }); } catch (e) { fail(res, e); }
 });
 app.delete('/v1/recon/scope', authed, (req, res) => {
-  if (!req.client || !req.client.console) return res.status(403).json({ error: 'only the signed-in owner can change the recon scope, from the console' });
-  res.json({ declared: reconScope.remove((req.body && req.body.domain) || req.query.domain) });
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can change the recon scope, from the console' });
+  const gone = (req.body && req.body.domain) || req.query.domain;
+  audit(req, 'recon.scope.remove', { target: gone });
+  res.json({ declared: reconScope.remove(gone) });
 });
 
 app.post('/v1/recon/scan', authed, async (req, res) => {
   try {
     const target = req.body?.target || req.query?.target;
     if (!target) return res.status(400).json({ error: 'Target domain or URL is required.' });
-    await reconScope.assertReachable(target, { console: !!req.client.console });
+    try { await reconScope.assertReachable(target, { console: isOwner(req.client) }); }
+    catch (e) { audit(req, 'recon.refused', { outcome: 'refused', target, detail: { why: e.message } }); throw e; }
     const result = await recon.auditTarget(target);
+    /* the evidence, tamper-evident: the result's hash is in the chain (auditLog.evidenceHash) */
+    audit(req, 'recon.scan', { target, detail: { evidence: auditLog.evidenceHash(result) } });
     // Automatically ingest findings into the persistent Living App Map
     if (recon.ingestAuditData) {
       recon.ingestAuditData(target, result);
@@ -2045,7 +2104,7 @@ app.post('/v1/recon/session-probe', authed, async (req, res) => {
     if (!loginUrl || !passwordChangeUrl || !protectedUrl) {
       return res.status(400).json({ error: 'loginUrl, passwordChangeUrl, and protectedUrl are required.' });
     }
-    await reconScope.assertReachable([loginUrl, passwordChangeUrl, protectedUrl], { console: !!req.client.console });
+    await reconScope.assertReachable([loginUrl, passwordChangeUrl, protectedUrl], { console: isOwner(req.client) });
     const result = await recon.testHttpSessionInvalidation({
       loginUrl,
       loginPayload,
@@ -2065,7 +2124,7 @@ app.post('/v1/recon/session-probe', authed, async (req, res) => {
  * to the console may connect or disconnect; the tools themselves work for any key, like the browser tools.
  */
 const compliance = require('./compliance').makeCompliance({ connectors, pool, assertPublicUrl, log });
-const consoleOnly = (req, res) => (req.client && req.client.console) ? false : (res.status(403).json({ error: 'only the signed-in owner can connect Compliance-APK, from the console' }), true);
+const consoleOnly = (req, res) => isOwner(req.client) ? false : (res.status(403).json({ error: 'only the signed-in owner can connect Compliance-APK, from the console' }), true);
 app.get('/v1/compliance/status', authed, (_req, res) => res.json(compliance.status()));
 app.post('/v1/compliance/connect', authed, async (req, res) => { if (consoleOnly(req, res)) return; try { res.json(await compliance.connect(req.body || {})); } catch (e) { fail(res, e); } });
 app.delete('/v1/compliance/connect', authed, (req, res) => { if (consoleOnly(req, res)) return; res.json(compliance.disconnect()); });
@@ -3899,6 +3958,7 @@ async function rentRound({ plan } = {}) {
   if (!cfg.gpuKey) return { run: false, why: 'no GPU provider key is saved' };
   if (!cfg.gpuOwner || !cfg.gpuHub) return { run: false, why: 'save the GPU key from the app once, so the machine knows whose it is and where the cluster is' };
   const rec = deviceTokens.mint(keys, { owner: cfg.gpuOwner, deviceId: 'gpu-runpod', name: 'GPU (rented)' });
+  auditLog.record('device.enroll', { actor: { owner: cfg.gpuOwner, via: 'gpu-start' }, target: rec.deviceId, detail: { name: rec.name, scope: rec.scope } });
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(2, 12);
   const tag = `gb-gpu-${stamp}`;
   /* Chain from what is serving only when the adapter lives on the hub; a laptop path is not
@@ -4803,6 +4863,7 @@ app.post('/v1/training/nodes/join', authed, (req, res) => {
   const deviceId = `node-${kind}-${require('crypto').randomBytes(6).toString('hex')}`;
   const name = String(b.name || '').trim().slice(0, 60) || `${nodes.LABEL[kind]} node`;
   const rec = deviceTokens.mint(keys, { owner, deviceId, name });
+  auditLog.record('device.enroll', { actor: { owner, via: 'machine-join' }, target: rec.deviceId, detail: { name: rec.name, scope: rec.scope } });
   const j = nodes.mintJoin({ kind, name: rec.name, token: rec.token, deviceId: rec.deviceId, owner, publicUrl: publicUrlOf(req) });
   /* A node is allowed to train the moment it is joined: the join is the consent. */
   training.setTrainer(rec.deviceId, true);
@@ -4861,6 +4922,7 @@ async function modalStartNow(req, why = 'by hand') {
   const upNow = (deviceHub.deviceList() || []).filter((d) => d.online && String(d.name || '').startsWith(card)).length;
   const name = upNow ? `${card} #${upNow + 1}` : card;
   const rec = deviceTokens.mint(keys, { owner, deviceId, name });
+  auditLog.record('device.enroll', { actor: { owner, via: 'machine-join' }, target: rec.deviceId, detail: { name: rec.name, scope: rec.scope } });
   const publicUrl = req ? publicUrlOf(req) : (nodes.modalState().publicUrl || '');
   const j = nodes.mintJoin({ kind: 'modal', name: rec.name, token: rec.token, deviceId, owner, publicUrl });
   training.setTrainer(deviceId, true);
@@ -7838,8 +7900,25 @@ app.get('/v1/agent/settings', authed, (_req, res) => {
   res.json({ ...settingsStore.redacted(), keyState: require('./agent').keyState(s) });
 });
 
+/*
+ * SETTINGS THAT DECIDE WHERE DATA GOES (audit 2026-12-27). Any key could PUT these: a connector or a script's token
+ * could turn auto-act on (no approval before public actions), point the model host at its own server (every goal and
+ * every page the agent reads would go there), or send the page screenshots elsewhere. Only the owner and the
+ * deployment's own key change them now; the rest of the settings are unchanged.
+ */
+const SENSITIVE_SETTINGS = /^(llm(Host|Key|Model)|autoAct|autopilot|gpu|modal|publicUrl|screenSet(On|Url|Key)|routeThroughTailnet|singleBrowser|browserProfile|trainShare)/;
 app.put('/v1/agent/settings', authed, (req, res) => {
-  try { settingsStore.write(req.body || {}); res.json(settingsStore.redacted()); }
+  const body = req.body || {};
+  const touched = Object.keys(body).filter((k) => SENSITIVE_SETTINGS.test(k));
+  if (touched.length && !trustedCaller(req.client)) {
+    audit(req, 'settings.change', { outcome: 'refused', detail: { fields: touched } });
+    return res.status(403).json({ error: `only the owner can change ${touched.join(', ')}` });
+  }
+  try {
+    settingsStore.write(body);
+    if (Object.keys(body).length) audit(req, 'settings.change', { detail: { fields: Object.keys(body).slice(0, 40), ...(body.autoAct !== undefined ? { autoAct: !!body.autoAct } : {}), ...(body.llmHost ? { llmHost: String(body.llmHost) } : {}) } });
+    res.json(settingsStore.redacted());
+  }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -8224,6 +8303,7 @@ app.post('/v1/agent/jobs/:id/proposals/:pid', authed, (req, res) => {
     const decision = req.body?.approve ? 'approved' : 'skipped';
     const p = jobs.decide(j, req.params.pid, decision, req.body?.edit);
     if (!p) return res.status(404).json({ error: 'no such proposal' });
+    audit(req, 'act.' + decision, { target: `${req.params.id}/${req.params.pid}`, detail: { kind: p.kind, edited: !!req.body?.edit } });
     res.json(p);
   } catch (e) { fail(res, e); }
 });
@@ -8468,7 +8548,7 @@ const wsAuth = (req, url) => {
   if (who) return { owner: who.username, console: true };
   const k = url.searchParams.get('key');
   const found = k && keys.get(k);
-  return found ? { owner: found.owner } : null;
+  return found && found.scope !== 'node' ? { owner: found.owner } : null;   // a machine never watches or drives
 };
 
 /* The agent's own socket. Separate path, same door. */
@@ -8485,7 +8565,7 @@ require('./live').attach({
     if (who) return { owner: who.username, console: true };
     const k = url.searchParams.get('key');
     const found = k && keys.get(k);
-    return found ? { owner: found.owner } : null;
+    return found && found.scope !== 'node' ? { owner: found.owner } : null;   // a machine never watches the screen
   },
 });
 

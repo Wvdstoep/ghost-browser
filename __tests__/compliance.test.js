@@ -210,6 +210,6 @@ describe('the wiring in server.js', () => {
   it('only the signed-in owner connects or disconnects; no route returns the token', () => {
     expect(src).toMatch(/app\.post\('\/v1\/compliance\/connect', authed, async \(req, res\) => \{ if \(consoleOnly\(req, res\)\) return;/);
     expect(src).toMatch(/app\.delete\('\/v1\/compliance\/connect', authed, \(req, res\) => \{ if \(consoleOnly\(req, res\)\) return;/);
-    expect(src).toMatch(/const consoleOnly = \(req, res\) => \(req\.client && req\.client\.console\)/);
+    expect(src).toMatch(/const consoleOnly = \(req, res\) => isOwner\(req\.client\)/);   // not a connector or machine (audit 2026-12-27)
   });
 });

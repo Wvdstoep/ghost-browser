@@ -31,12 +31,23 @@ function save(d) {
   fs.renameSync(t, fileOf());
   cache = { mtime: -1, byHash: new Map() };   // a revoke in the same millisecond keeps the mtime; never trust it here
 }
-const row = (r) => ({ tokenId: r.tokenId, name: r.name, createdAt: r.createdAt, preview: r.preview, lastUsedAt: r.lastUsedAt || 0 });
+const row = (r) => ({ tokenId: r.tokenId, name: r.name, createdAt: r.createdAt, preview: r.preview, lastUsedAt: r.lastUsedAt || 0, expiresAt: r.expiresAt || 0 });
 
-function mint(name) {
+/*
+ * EXPIRY (security audit 2026-12-27, F6). A token lived until someone revoked it, and nobody revokes what they
+ * forgot. Now: a token can be minted with an expiry (expiresInDays, up to two years), and any token unused for
+ * IDLE_DAYS stops working, the ones minted before this included (their idle clock is their last use or, if never
+ * used, their creation).
+ */
+const IDLE_DAYS = 180;
+const DAY = 24 * 3600 * 1000;
+const dead = (r, now = Date.now()) => (r.expiresAt && now > r.expiresAt) || now - Math.max(r.lastUsedAt || 0, r.createdAt || 0) > IDLE_DAYS * DAY;
+
+function mint(name, { expiresInDays } = {}) {
   const token = PREFIX + crypto.randomBytes(32).toString('base64url');
+  const days = Math.min(Math.max(Number(expiresInDays) || 0, 0), 730);
   const r = { tokenId: 't_' + crypto.randomBytes(6).toString('hex'), name: String(name || 'API token').trim().slice(0, 60) || 'API token',
-    hash: hash(token), preview: '…' + token.slice(-4), createdAt: Date.now(), lastUsedAt: 0 };
+    hash: hash(token), preview: '…' + token.slice(-4), createdAt: Date.now(), lastUsedAt: 0, ...(days ? { expiresAt: Date.now() + days * DAY } : {}) };
   const d = load(); d.tokens.push(r); save(d);
   return { token, ...row(r) };
 }
@@ -45,11 +56,12 @@ function revoke(tokenId) { const d = load(); const n = d.tokens.length; d.tokens
 
 /* Cached by file mtime, so a lookup per request is a Map hit, and a revoke elsewhere is seen at once. */
 var cache = { mtime: -1, byHash: new Map() };
-function lookup(token) {
+function lookup(token, now = Date.now()) {
   if (typeof token !== 'string' || !token.startsWith(PREFIX)) return null;
   let mtime = 0; try { mtime = fs.statSync(fileOf()).mtimeMs; } catch { return null; }
   if (mtime !== cache.mtime) cache = { mtime, byHash: new Map(load().tokens.map((r) => [r.hash, r])) };
   const r = cache.byHash.get(hash(token));
+  if (r && dead(r, now)) return null;
   if (r && Date.now() - (r.lastUsedAt || 0) > 10 * 60e3) {
     try { const d = load(); const x = d.tokens.find((t) => t.tokenId === r.tokenId); if (x) { x.lastUsedAt = Date.now(); save(d); } } catch { /* a stamp must never fail a request */ }
   }
@@ -74,4 +86,4 @@ function extend(keys) {
   return keys;
 }
 
-module.exports = { PREFIX, mint, list, revoke, lookup, extend };
+module.exports = { PREFIX, mint, list, revoke, lookup, extend, IDLE_DAYS };

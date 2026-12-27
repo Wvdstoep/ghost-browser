@@ -41,6 +41,26 @@ describe('minting', () => {
   });
 });
 
+describe('expiry (security audit 2026-12-27)', () => {
+  const DAY = 24 * 3600 * 1000;
+  it('a token minted with an expiry stops working after it, and says when in the list', () => {
+    const t = tokens.mint('ci', { expiresInDays: 30 });
+    expect(t.expiresAt).toBeGreaterThan(Date.now() + 29 * DAY);
+    expect(tokens.lookup(t.token)).toBeTruthy();
+    expect(tokens.lookup(t.token, Date.now() + 31 * DAY)).toBeNull();
+    expect(tokens.list().find((r) => r.tokenId === t.tokenId).expiresAt).toBe(t.expiresAt);
+  });
+  it('any token unused for 180 days stops working; one without an expiry otherwise lives', () => {
+    const t = tokens.mint('forgotten');
+    expect(tokens.lookup(t.token, Date.now() + 170 * DAY)).toBeTruthy();
+    expect(tokens.lookup(t.token, Date.now() + (170 + 181) * DAY)).toBeNull();
+    expect(tokens.IDLE_DAYS).toBe(180);
+  });
+  it('an expiry is capped at two years', () => {
+    expect(tokens.mint('long', { expiresInDays: 9999 }).expiresAt).toBeLessThanOrEqual(Date.now() + 731 * DAY);
+  });
+});
+
 describe('a minted token is an API key', () => {
   let http, base, key;
   beforeAll(async () => {
@@ -73,7 +93,8 @@ describe('the routes', () => {
   it('exist, and only the signed-in owner reaches them', () => {
     for (const r of ["app.get('/v1/tokens', authed, ownerOnly", "app.post('/v1/tokens', authed, ownerOnly", "app.delete('/v1/tokens/:id', authed, ownerOnly"]) expect(server).toContain(r);
     const fn = server.slice(server.indexOf('function ownerOnly('), server.indexOf('function ownerOnly(') + 300);
-    expect(fn).toContain('req.client.console');
+    expect(fn).toContain('isOwner(req.client)');   // the owner at the console or their own device: not a connector or machine (audit 2026-12-27)
+    expect(server).toMatch(/const isOwner = \(c\) => !!\(c && c\.console && !c\.scope\);/);
   });
   it('the key map is extended before anything reads it', () => {
     expect(server.indexOf('apiTokens.extend(keys)')).toBeGreaterThan(0);
