@@ -52,7 +52,10 @@ function evaluateConfig(cfg, origin) {
   const authMethods = arr(cfg.token_endpoint_auth_methods_supported);
   if (authMethods.includes('none') && !pkce.length) out.push(finding('oidc_public_clients_no_pkce', 'Public clients (no client secret) without PKCE', 'MEDIUM', { token_endpoint_auth_methods_supported: authMethods }));
   if (arr(cfg.grant_types_supported).includes('password')) out.push(finding('oauth_password_grant', 'OAuth password grant is enabled (credentials pass through clients)', 'MEDIUM', { grant_types_supported: arr(cfg.grant_types_supported) }, 'CWE-522'));
-  if (cfg.registration_endpoint) out.push(finding('oauth_open_registration', 'Dynamic client registration endpoint is published (check that it requires authorisation)', 'INFO', { registration_endpoint: cfg.registration_endpoint }));
+  // Open dynamic client registration (RFC 7591) is by design for MCP / "sign in with" connectors — claude.ai registers
+  // itself before any human is present — so it is NOT a gap that it lacks authorisation. The real risk is UNBOUNDED
+  // registration (bulk client spam), which a rate limit, not an auth gate, addresses. Reported INFO, worded accordingly.
+  if (cfg.registration_endpoint) out.push(finding('oauth_open_registration', 'Open dynamic client registration (RFC 7591) is enabled — expected for MCP / OAuth connector sign-in; make sure it is rate-limited so clients cannot be registered in bulk', 'INFO', { registration_endpoint: cfg.registration_endpoint }));
   if (cfg.request_uri_parameter_supported === true && cfg.require_request_uri_registration !== true) {
     out.push(finding('oidc_request_uri_unregistered', 'request_uri accepted without pre-registration (server-side fetch of client-supplied URLs)', 'LOW', { request_uri_parameter_supported: true }, 'CWE-918'));
   }

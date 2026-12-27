@@ -86,11 +86,11 @@ object AssistantHooks {
     var saveManagedAppsJson: ((data: String) -> Unit)? = null
     /** Return all cluster & device profiles available to the user */
     var getAvailableProfiles: (() -> List<String>)? = null
-    /** Open the target in a (synced) profile browser so the owner signs in with a test account; the login copies to the cluster, so a later recon can run SIGNED IN. */
-    var signInForAuthedRecon: ((target: String) -> Unit)? = null
-    /** Run the whole recon SIGNED IN, reusing the login the owner put in the target's profile. */
-    var runAuthedRecon: ((target: String) -> Unit)? = null
-    /** The target whose profile the owner has signed a test account into, so the App Map can offer "Run authenticated checks"; null = none armed. */
+    /** Open the target in the AUDIT SESSION PROFILE's browser so the owner signs in with a test account; the login copies to the cluster, so a later recon can run SIGNED IN. The profile is the App Map's selected one (not a parallel profile). */
+    var signInForAuthedRecon: ((target: String, profile: String) -> Unit)? = null
+    /** Run the whole recon SIGNED IN, reusing the login in the given audit session profile. */
+    var runAuthedRecon: ((target: String, profile: String) -> Unit)? = null
+    /** The target whose audit profile the owner has signed a test account into, so the App Map can offer "Run authenticated checks"; null = none armed. */
     val authedArmedTarget = mutableStateOf<String?>(null)
 }
 
@@ -2624,15 +2624,16 @@ private fun AppMapSheet(
                                     Text("AUTHENTICATED CHECKS", fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = Color(0xFF10B981))
                                 }
                                 Spacer(Modifier.height(4.dp))
+                                // Uses the SAME audit session profile shown above — sign in and the recon both run in it, so they can never disagree.
                                 Text(
-                                    if (armed) "Signed in. Run the recon again to crawl the app as that test account — it reaches pages and endpoints a visitor never sees."
-                                    else "Open the site in its own profile, sign in once with a test account, then run the recon signed in. Read-only: it never submits a form or changes anything.",
+                                    if (armed) "Sign-in opened in profile \"$appProfile\". After you log in there, tap Run authenticated checks — the recon crawls as that account and reaches pages a visitor never sees. (If it still says it ran as a visitor, the login didn't reach the cluster — make sure \"$appProfile\" is set to \"this phone and cluster\".)"
+                                    else "Sign in to the target in the \"$appProfile\" profile (the one above), then run the recon signed in. Read-only: it never submits a form or changes anything. Change the profile with Change above.",
                                     fontSize = 11.5.sp, color = cs.onSurface.copy(alpha = 0.85f)
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Surface(
-                                        onClick = { AssistantHooks.signInForAuthedRecon?.invoke(targetUrl) },
+                                        onClick = { AssistantHooks.signInForAuthedRecon?.invoke(targetUrl, appProfile) },
                                         shape = RoundedCornerShape(8.dp),
                                         color = if (armed) cs.surface else Color(0xFF10B981).copy(alpha = 0.18f),
                                         border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f))
@@ -2645,7 +2646,7 @@ private fun AppMapSheet(
                                     }
                                     if (armed) {
                                         Surface(
-                                            onClick = { onClose(); AssistantHooks.runAuthedRecon?.invoke(targetUrl) },
+                                            onClick = { onClose(); AssistantHooks.runAuthedRecon?.invoke(targetUrl, appProfile) },
                                             shape = RoundedCornerShape(8.dp),
                                             color = Color(0xFF10B981),
                                             border = BorderStroke(1.dp, Color(0xFF10B981))

@@ -2468,28 +2468,24 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 val combined = (fromCards + fromVm + fromWatcher).filter { it.isNotBlank() }.distinct()
                 if (combined.isNotEmpty()) combined else listOf("default", "operator")
             }
-            // Authenticated recon: open the target in its own synced profile to sign in with a test account, then run the recon SIGNED IN.
-            engineer.myapp.gb.shared.AssistantHooks.signInForAuthedRecon = { target -> runOnUiThread { signInForAuthedRecon(target) } }
-            engineer.myapp.gb.shared.AssistantHooks.runAuthedRecon = { target -> runAuthedRecon(target) }
+            // Authenticated recon: sign in to the target in the App Map's OWN audit session profile, then run the recon
+            // SIGNED IN in that same profile — one profile, so the sign-in and the scan can never disagree.
+            engineer.myapp.gb.shared.AssistantHooks.signInForAuthedRecon = { target, profile -> runOnUiThread { signInForAuthedRecon(target, profile) } }
+            engineer.myapp.gb.shared.AssistantHooks.runAuthedRecon = { target, profile -> runAuthedRecon(target, profile) }
         }
 
     }
 
-    /** The cluster profile name a target's authenticated session lives in (the cluster's own name rule: letters, digits, - and _). */
-    private fun authedProfileFor(target: String): String {
-        val host = (hostOf(if (target.startsWith("http")) target else "https://$target/") ?: target)
-        return ProfileRegistry.key("recon-$host").ifBlank { "recon" }
-    }
-
     /**
-     * Open the target in a profile so the owner signs in once with a test account. A SYNCED profile copies that login to
-     * the cluster (syncLoginForTab → /v1/profiles/:name/cookies), so a recon session opened on it is signed in. If the
-     * profile does not exist yet, route to Profiles with the add form prefilled so the owner chooses "this phone and cluster".
+     * Open the target in the audit session profile so the owner signs in once with a test account. A SYNCED profile copies
+     * that login to the cluster (syncLoginForTab → /v1/profiles/:name/cookies), so a cluster recon opened on the same
+     * profile is signed in. `profile` is the App Map's selected audit profile — never a parallel one, so what the owner
+     * signs into and what the recon uses are the same name.
      */
-    private fun signInForAuthedRecon(target: String) {
+    private fun signInForAuthedRecon(target: String, profile: String) {
         if (vm.clusterUrl.trim().isEmpty()) { vm.log("! sign in to your cluster first (Settings ▸ Account & sync)"); return }
         val url = if (target.startsWith("http")) target else "https://$target/"
-        val prof = authedProfileFor(target)
+        val prof = ProfileRegistry.key(profile).ifBlank { "default" }
         val mine = ProfileRegistry.find(vm.registry, prof)
         if (mine == null) {
             val host = hostOf(url) ?: ""
@@ -2501,12 +2497,12 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         if (mine.storage != Storage.SYNCED) vm.log("· \"$prof\" is phone-only — its login stays on the phone, so the cluster recon can't use it. Set it to \"this phone and cluster\" in Profiles to run authenticated checks.")
         engineer.myapp.gb.shared.AssistantHooks.authedArmedTarget.value = target
         openPlatform(prof, url, exact = true)
-        vm.log("→ sign in with the test account here; then open the App Map and tap \"Run authenticated checks\"")
+        vm.log("→ sign in with the test account in \"$prof\"; then open the App Map and tap \"Run authenticated checks\"")
     }
 
-    /** Run the whole recon signed in, reusing the login the owner put in the target's profile. */
-    private fun runAuthedRecon(target: String) {
-        val prof = authedProfileFor(target)
+    /** Run the whole recon signed in, reusing the login in the given audit session profile. */
+    private fun runAuthedRecon(target: String, profile: String) {
+        val prof = ProfileRegistry.key(profile).ifBlank { "default" }
         runOnUiThread { shellUi.screen.value = "agent" }
         runDirectorInChat(target, "Run the whole recon on $target, signed in as the test account.", prof)
     }
