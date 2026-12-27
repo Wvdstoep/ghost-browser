@@ -114,6 +114,10 @@ async function auditPolyglotSsti(targetUrl, options = {}) {
     candidateEndpoints = ['/api/me/contact', '/api/comment', '/api/feedback', '/api/billing/vat/check'];
   }
 
+  /* The page it was ASKED about comes first (2026-12-27, found by the labelled corpus): only the origin was used, so
+     the exact URL given was never tested unless a harvest happened to find it. */
+  if (u.pathname && u.pathname !== '/') candidateEndpoints = [u.pathname, ...candidateEndpoints.filter((e) => e !== u.pathname)];
+
   // Deduplicate and take top 6 endpoints
   const endpointsToTest = Array.from(new Set(candidateEndpoints)).slice(0, 6);
 
