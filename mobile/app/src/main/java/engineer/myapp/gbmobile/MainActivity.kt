@@ -2527,12 +2527,25 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
      * Ollama — and shows the result as a chat turn. The agent is only used for a worded recon question. This is how
      * the director lives in the chat.
      */
+    /*
+     * Which recon-chat messages the DIRECTOR (no agent, no model) should run. The App Map vectors and the starter
+     * chips send worded prompts like "Execute Enterprise Deep Spidering ... on https://x using gb_pipeline_deep_spider"
+     * or "Perform a 6-point reconnaissance on https://x" — every one carries a target and either names a gb_ tool or
+     * opens with a recon verb. Those, a bare target, and "/recon <target>" all go to the director; only a plain worded
+     * question with no target falls through to the agent. (owner 2026-12-27: a picked recon must never hit the model.)
+     */
     private fun reconTargetIn(text: String): String? {
         val t = text.trim()
-        val m = Regex("^(?:/recon|recon|full recon|scan)\\s+(\\S+)$", RegexOption.IGNORE_CASE).find(t)
-        if (m != null) return m.groupValues[1]
+        Regex("^(?:/recon|full recon|recon|scan)\\s+(\\S+)$", RegexOption.IGNORE_CASE).find(t)?.let { return it.groupValues[1].trim() }
         if (Regex("^(?:https?://)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?::\\d+)?/?$", RegexOption.IGNORE_CASE).matches(t)) return t
-        return null
+        // a predefined recon instruction: a target somewhere in it, plus a gb_ tool or an imperative recon verb
+        val url = Regex("https?://[a-z0-9.-]+(?::\\d+)?", RegexOption.IGNORE_CASE).find(t)?.value
+            ?: Regex("\\b([a-z0-9-]+(?:\\.[a-z0-9-]+){1,})\\b", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)
+        if (url == null) return null
+        val looksLikeRecon = Regex("gb_[a-z_]+", RegexOption.IGNORE_CASE).containsMatchIn(t) ||
+            Regex("^(execute|perform|run|scan|audit|map|probe|spider|reconnaissance|assess|test)\\b", RegexOption.IGNORE_CASE).containsMatchIn(t) ||
+            Regex("recon|reconnaissance|attack surface|spidering|audit", RegexOption.IGNORE_CASE).containsMatchIn(t)
+        return if (looksLikeRecon) url else null
     }
     private fun runDirectorInChat(target: String) {
         val now = System.currentTimeMillis()

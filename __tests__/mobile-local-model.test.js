@@ -104,6 +104,12 @@ describe('the director runs in the recon chat and has a UI (owner 2026-12-27)', 
     expect(dir).toMatch(/\/v1\/recon\/full/);
     expect(dir).not.toMatch(/assistant\/chats|buildBrain|LocalLlm|OllamaClient/);   // no agent, no model
   });
+  it('a predefined recon prompt (a target plus a gb_ tool or a recon verb) is recognised, so a tapped recon never hits the model', () => {
+    const fn = main.slice(main.indexOf('private fun reconTargetIn'), main.indexOf('private fun runDirectorInChat'));
+    expect(fn).toMatch(/gb_\[a-z_\]\+/);                       // matches a named gb_ tool in the prompt
+    expect(fn).toMatch(/execute\|perform\|run\|scan\|audit\|map/i);   // matches the imperative recon verbs
+    expect(fn).toMatch(/https\?:\/\/\[a-z0-9\.-\]\+/);     // extracts a URL from inside the worded prompt
+  });
   it('the shared Security category has a Recon training section wired on every surface', () => {
     const shared = mobile('shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'SettingsShared.kt');
     expect(shared).toMatch(/private fun ReconTrainingSection\(/);
