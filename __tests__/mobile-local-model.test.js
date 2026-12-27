@@ -108,7 +108,31 @@ describe('the director runs in the recon chat and has a UI (owner 2026-12-27)', 
     const fn = main.slice(main.indexOf('private fun reconTargetIn'), main.indexOf('private fun runDirectorInChat'));
     expect(fn).toMatch(/gb_\[a-z_\]\+/);                       // matches a named gb_ tool in the prompt
     expect(fn).toMatch(/execute\|perform\|run\|scan\|audit\|map/i);   // matches the imperative recon verbs
-    expect(fn).toMatch(/https\?:\/\/\[a-z0-9\.-\]\+/);     // extracts a URL from inside the worded prompt
+    expect(fn).toMatch(/https\?:\/\//);                          // extracts a URL from inside the worded prompt
+  });
+  it('every predefined recon prompt resolves to its own target, and never to a host it merely mentions', () => {
+    // Runs the app's OWN patterns, read from the Kotlin source, over the prompts the app ships.
+    const fn = main.slice(main.indexOf('private fun reconTargetIn'), main.indexOf('private fun runDirectorInChat'));
+    const [cmd, bare, url, host, ...signs] = [...fn.matchAll(/Regex\("((?:[^"\\]|\\.)*)"/g)].map((m) => new RegExp(m[1].replace(/\\\\/g, '\\'), 'i'));
+    expect(signs).toHaveLength(3);
+    const target = (text) => {
+      const t = text.trim();
+      if (cmd.test(t)) return t.match(cmd)[1];
+      if (bare.test(t)) return t;
+      const u = (t.match(url) || [])[0] || (t.match(host) || [])[1];
+      return u && signs.some((r) => r.test(t)) ? u : null;
+    };
+    const screen = fs.readFileSync(path.join(__dirname, '../mobile/shared/src/commonMain/kotlin/engineer/myapp/gb/shared/AssistantScreen.kt'), 'utf8');
+    const prompts = [...screen.matchAll(/(?:prompt = |onLaunchAudit\()"((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\$domain/g, 'target-domain.com').replace(/\$targetUrl/g, 'https://target-domain.com'));
+    const withTarget = prompts.filter((p) => p.includes('https://target-domain.com'));
+    expect(withTarget.length).toBeGreaterThan(80);
+    expect(withTarget.filter((p) => target(p) !== 'https://target-domain.com')).toEqual([]);
+    expect(prompts.filter((p) => !p.includes('https://target-domain.com') && target(p) !== null)).toEqual([]);
+    expect(target('Scan example.com for open ports')).toBe('example.com');
+    expect(target('Run a recon on 10.0.0.5:8080.')).toBe('10.0.0.5:8080');
+    expect(target('Audit package.json')).toBe(null);
+    expect(target('what does the TLS finding mean?')).toBe(null);
   });
   it('the shared Security category has a Recon training section wired on every surface', () => {
     const shared = mobile('shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'SettingsShared.kt');

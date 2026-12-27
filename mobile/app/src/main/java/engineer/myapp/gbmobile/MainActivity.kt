@@ -2539,11 +2539,14 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         Regex("^(?:/recon|full recon|recon|scan)\\s+(\\S+)$", RegexOption.IGNORE_CASE).find(t)?.let { return it.groupValues[1].trim() }
         if (Regex("^(?:https?://)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?::\\d+)?/?$", RegexOption.IGNORE_CASE).matches(t)) return t
         // a predefined recon instruction: a target somewhere in it, plus a gb_ tool or an imperative recon verb
-        val url = Regex("https?://[a-z0-9.-]+(?::\\d+)?", RegexOption.IGNORE_CASE).find(t)?.value
-            ?: Regex("\\b([a-z0-9-]+(?:\\.[a-z0-9-]+){1,})\\b", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)
+        // (a URL that ends a sentence must not keep the full stop)
+        val url = Regex("https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)*(?::\\d+)?", RegexOption.IGNORE_CASE).find(t)?.value
+            // a bare host counts only right after "on/for/against/scan ...": a host merely MENTIONED (registry.npmjs.org,
+            // package.json) is not the target, and scanning it would be a recon of somebody else's server
+            ?: Regex("\\b(?:on|for|of|against|recon|scan|audit|probe|map|spider|test)\\s+((?:\\d{1,3}(?:\\.\\d{1,3}){3}|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?!(?:json|js|ts|kt|py|md|txt|xml|yml|yaml|env|lock)\\b)[a-z]{2,})(?::\\d+)?)(?![\\w-])", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)
         if (url == null) return null
         val looksLikeRecon = Regex("gb_[a-z_]+", RegexOption.IGNORE_CASE).containsMatchIn(t) ||
-            Regex("^(execute|perform|run|scan|audit|map|probe|spider|reconnaissance|assess|test)\\b", RegexOption.IGNORE_CASE).containsMatchIn(t) ||
+            Regex("^(execute|perform|run|scan|audit|map|probe|spider|reconnaissance|assess|test|verify|enumerate|interrogate)\\b", RegexOption.IGNORE_CASE).containsMatchIn(t) ||
             Regex("recon|reconnaissance|attack surface|spidering|audit", RegexOption.IGNORE_CASE).containsMatchIn(t)
         return if (looksLikeRecon) url else null
     }
