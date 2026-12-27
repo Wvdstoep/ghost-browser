@@ -8,6 +8,49 @@ each part has been checked.
 All recon tools are for systems you own or are allowed to test. Ghost Browser enforces that: see
 [Scope](#scope-what-may-be-scanned).
 
+## The iceberg at a glance
+
+```
+              THE GHOST BROWSER SECURITY ICEBERG
+
+                              ▲
+                             / \      ABOVE THE WATERLINE: implemented and running
+                            / • \ Recon scope: own apps + declared domains, by name AND address
+                           /  •  \ SSRF guard on every navigation, fetch and redirect hop
+                          /   •   \ Page content is data, never instructions (agent prompt)
+                         /    •    \ Egress tripwire on in-page scripts
+                        /     •     \ Browser runs as its own account; recorder Jobs only (Kyverno)
+                       /      •      \ Machine and connector tokens scoped; owner-only settings
+                      /       •       \ Hashed, expiring device and API tokens
+                     /        •        \ Hash-chained audit log with evidence hashes
+                    /         •         \ Signed images, non-root, no debug port
+                   /          •          \ DNS hygiene, CT-log subdomains, TLS, banners, fingerprints
+                  /           •           \ Sensitive files, SPA-aware crawling, business logic
+                 /            •            \ OAuth/OIDC discovery audit, cookie isolation audit
+                /             •             \ Prompt-injection probes for an app's own AI feature
+               /              •              \ Attack-chain correlation, scan-to-scan regressions
+              /               •               \ Implemented, unit tests still to come (Part 2): XSS canaries,
+             /                •                \   access control, JWT, SQLi timing, SSTI, SSRF/OAST, smuggling,
+            /                 •                 \   cache deception, GraphQL, OpenAPI, takeover, prototype gadgets
+~~~~~~~~~~~~/~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\~~~~~~ (waterline)
+            \ BELOW THE WATERLINE: the research roadmap                            /
+            \ [x] done   [~] partly done   [ ] planned                             /
+            \ [~] A. AI agents as a target (probes done; tool-abuse tests open)    /
+            \ [~] B. Identity & sessions (cookies, OIDC done; tokens, passkeys)    /
+            \ [ ] C. Browser & endpoint (profile isolation, DNS rebinding, ...)    /
+            \ [ ] D. Infrastructure (RBAC, CI/CD provenance, config drift)         /
+            \ [ ] E. Modern protocols (WASM, WebTransport, parser differentials)   /
+            \ [ ] F. Data & cryptography (key lifecycle, retention, backups)       /
+            \ [ ] G. AI infrastructure (model supply chain, RAG authorisation)     /
+            \ [~] H. Detection & response (chains, regressions done; FP corpus)    /
+            \ [~] I. Self-protection (S1-S20 done; open items in Part 3)           /
+            \ Foundation: one scope policy, read-only by default, redacted and     /
+            \ tamper-evident evidence, regression tests, independent validation    /
+             \_____________________________________________________________________/
+```
+
+The tables below say, per item, what is implemented, tested, gated in the release pipeline and validated live.
+
 ## How to read the status columns
 
 | Column | Meaning |
