@@ -2477,18 +2477,20 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     /**
-     * One tap: make sure the audit profile exists (create it SYNCED automatically — no Profiles-page detour), then open a
-     * tab in it at the target so the owner just signs in. SYNCED means the login copies to the cluster
-     * (syncLoginForTab → /v1/profiles/:name/cookies), so a cluster recon opened on the same profile is signed in.
-     * `profile` is the App Map's selected audit profile; if it is blank/"default" we use a dedicated per-site profile so a
-     * site login never lands in the shared default jar. What the owner signs into and what the recon uses are one name.
+     * One tap: make sure a DEDICATED per-site audit profile exists (create it SYNCED automatically — no Profiles-page
+     * detour), then open a tab in it at the target so the owner just signs in. SYNCED means the login copies to the
+     * cluster (syncLoginForTab → /v1/profiles/:name/cookies), so a cluster recon opened on the same profile is signed in.
+     *
+     * The profile name is derived STRICTLY from the target host (`recon-<host>`) — the App Map's audit profile is ignored
+     * on purpose. runAuthedRecon() derives the identical name the same way, so sign-in and the recon run always agree with
+     * no shared state to drift. (The bug this fixes: sign-in opened `recon-my-appengineer` and the owner logged in there,
+     * but "Run authenticated checks" ran on the audit profile "operator", which never held the login — so the report
+     * honestly said "ran as a visitor". Verified live 2026-12-27: ac_session was in recon-my-appengineer; recon ran on operator.)
      */
-    private fun signInForAuthedRecon(target: String, profile: String) {
+    private fun signInForAuthedRecon(target: String, @Suppress("UNUSED_PARAMETER") profile: String) {
         val url = if (target.startsWith("http")) target else "https://$target/"
         val host = hostOf(url) ?: "site"
-        // A real, specific profile name: the chosen one, unless it is the generic "default" — then one per site.
-        val chosen = ProfileRegistry.key(profile)
-        val prof = if (chosen.isBlank() || chosen == ProfileRegistry.DEFAULT) ProfileRegistry.key("recon-$host").ifBlank { "recon" } else chosen
+        val prof = ProfileRegistry.key("recon-$host").ifBlank { "recon" }
         val haveCluster = vm.clusterUrl.trim().isNotEmpty()
         if (ProfileRegistry.find(vm.registry, prof) == null) {
             // Auto-create it. SYNCED when the cluster is connected (so the login reaches the cluster recon); else phone-only.
@@ -2518,10 +2520,12 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         vm.log("→ sign in with the test account here; then tap \"Run authenticated checks\"")
     }
 
-    /** Run the whole recon signed in, on the EXACT profile the sign-in opened (so it matches what the owner logged into). */
-    private fun runAuthedRecon(target: String, profile: String) {
-        val armed = engineer.myapp.gb.shared.AssistantHooks.authedArmedProfile.value
-        val prof = (if (!armed.isNullOrBlank() && engineer.myapp.gb.shared.AssistantHooks.authedArmedTarget.value == target) armed else ProfileRegistry.key(profile)).ifBlank { "default" }
+    /** Run the whole recon signed in, on the SAME per-site profile the sign-in opened — derived from the target the
+     *  identical way (recon-<host>), never the App Map's audit profile (which may not be where the login was synced). */
+    private fun runAuthedRecon(target: String, @Suppress("UNUSED_PARAMETER") profile: String) {
+        val url = if (target.startsWith("http")) target else "https://$target/"
+        val host = hostOf(url) ?: "site"
+        val prof = ProfileRegistry.key("recon-$host").ifBlank { "recon" }
         runOnUiThread { shellUi.screen.value = "agent" }
         runDirectorInChat(target, "Run the whole recon on $target, signed in as the test account.", prof)
     }
