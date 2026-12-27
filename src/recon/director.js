@@ -111,10 +111,12 @@ function recordEpisode(ep) {
  * progress. Builds each step's argument from the target and what earlier steps found, ingests every result into the
  * target workspace, records an episode, then correlates and reports. No LLM anywhere.
  */
-async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000 } = {}) {
+async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null } = {}) {
   const p = plan(target, { havePage: !!pageFor });
   if (p.error) return p;
   const started = Date.now();
+  const runId = 'rr-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+  const key = recordAs || p.origin;   // a stable label for sandbox apps; the fetch still uses p.origin
   const ctx = { endpoints: [], subdomains: [], eventSources: [] };
   const ran = [], failed = [];
   const argFor = (step) => {
@@ -140,24 +142,25 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
     } catch (e) { err = String(e && e.message || e).slice(0, 160); }
     const findings = (res && (res.findings || [])) || [];
     if (res && !err) {
-      try { if (recon.ingestAuditData) recon.ingestAuditData(p.origin, res.findings ? res : { findings }, { source: step.source }); } catch { /* keep going */ }
+      try { if (recon.ingestAuditData) recon.ingestAuditData(key, res.findings ? res : { findings }, { source: step.source }); } catch { /* keep going */ }
       // carry discoveries forward
       if (Array.isArray(res.endpoints)) ctx.endpoints = [...new Set([...ctx.endpoints, ...res.endpoints.map((e) => (typeof e === 'string' ? e : e && (e.url || e.endpoint))).filter(Boolean)])].slice(0, 200);
       if (Array.isArray(res.liveSubdomains || res.subdomains)) ctx.subdomains = [...new Set([...ctx.subdomains, ...(res.liveSubdomains || res.subdomains).map((s) => (typeof s === 'string' ? s : s && s.subdomain)).filter(Boolean)])].slice(0, 200);
       if (Array.isArray(res.observed && res.observed.eventSources)) ctx.eventSources = res.observed.eventSources;
       ran.push({ module: step.module, findings: findings.length });
     } else failed.push({ module: step.module, why: err || 'no result' });
-    recordEpisode({ at: new Date().toISOString(), target: p.origin, stage: step.stage, module: step.module, before, findings: findings.length, severities: tally(findings), ok: !err });
+    // keys (vuln-type names, never values) let the dataset rebuild the state features at each step (reconDataset.js)
+    recordEpisode({ at: new Date().toISOString(), target: key, stage: step.stage, module: step.module, source: step.source, runId, before, findings: findings.length, severities: tally(findings), keys: findings.map((f) => String(f.key || f.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
     onStep({ stage: step.stage, module: step.module, status: err ? 'failed' : 'done', findings: findings.length });
   }
   // SSE needs the streams the behaviour audit found
   if (ctx.eventSources.length && typeof recon.auditSseStreams === 'function') {
-    try { const r = await recon.auditSseStreams(ctx.eventSources); if (recon.ingestAuditData && r.findings) recon.ingestAuditData(p.origin, r, { source: 'sse' }); ran.push({ module: 'auditSseStreams', findings: (r.findings || []).length }); } catch { /* fine */ }
+    try { const r = await recon.auditSseStreams(ctx.eventSources); if (recon.ingestAuditData && r.findings) recon.ingestAuditData(key, r, { source: 'sse' }); ran.push({ module: 'auditSseStreams', findings: (r.findings || []).length }); } catch { /* fine */ }
   }
-  const chains = (typeof recon.correlateTarget === 'function' ? recon.correlateTarget(p.origin) : { chains: [] });
-  const report = (typeof recon.buildReport === 'function' ? recon.buildReport(p.origin) : null);
+  const chains = (typeof recon.correlateTarget === 'function' ? recon.correlateTarget(key) : { chains: [] });
+  const report = (typeof recon.buildReport === 'function' ? recon.buildReport(key) : null);
   return {
-    target: p.origin, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0), chains: (chains.chains || []).length,
+    target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0), chains: (chains.chains || []).length,
     ran, failed, skipped: p.skipped, authedAvailable: p.authed, durationMs: Date.now() - started, report,
   };
 }

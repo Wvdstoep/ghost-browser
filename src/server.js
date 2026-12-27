@@ -2026,6 +2026,46 @@ app.delete('/v1/recon/scope', authed, (req, res) => {
  * stay on the authed routes / operator. No test-account credentials are stored (engagement.js).
  */
 const engagement = require('./recon/engagement');
+
+
+/*
+ * RECON TRAINING (P1, docs/SECURITY-RECON-MODEL-PLAN.md; 2026-12-27). The dataset is built from the episodes the
+ * director records; the vulnerable sandbox generates labelled episodes on localhost only; the policy model trains in
+ * this process (tiny, CPU). Collecting and training are owner-only (they generate data and spend CPU); the stats and
+ * a full scan of an in-scope target are on the normal authed routes. The sandbox uses the UNGUARDED recon on purpose:
+ * its only targets are the localhost servers it just started.
+ */
+const reconDir = require('./recon/director');
+let collectRunning = false, collectLast = null;
+app.get('/v1/recon/dataset', authed, (req, res) => res.json({ dataset: recon.datasetStats(), model: recon.reconModelStatus(), collect: { running: collectRunning, last: collectLast } }));
+app.post('/v1/recon/collect', authed, (req, res) => {
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can run the training sandbox' });
+  if (collectRunning) return res.status(409).json({ error: 'a collect run is already going' });
+  collectRunning = true;
+  audit(req, 'recon.collect.start', {});
+  require('./recon/reconSandbox').collect({ recon, director: reconDir, onProgress: (p) => log.info(`[recon-train] sandbox ${p.app}: ${p.status}${p.findings != null ? ' (' + p.findings + ')' : ''}`) })
+    .then((r) => { collectLast = { at: new Date().toISOString(), ...r }; log.info(`[recon-train] sandbox done: ${r.apps} apps, ${r.totalFindings} findings`); })
+    .catch((e) => { collectLast = { at: new Date().toISOString(), error: String(e && e.message || e).slice(0, 200) }; log.warn(`[recon-train] sandbox failed: ${e.message}`); })
+    .finally(() => { collectRunning = false; });
+  res.json({ started: true, apps: require('./recon/reconSandbox').APPS.length });
+});
+app.post('/v1/recon/train', authed, (req, res) => {
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can train the recon model' });
+  try { const status = recon.trainReconModel(req.body || {}); audit(req, 'recon.train', { detail: { rows: status.rows, modulesTrained: status.modulesTrained } }); res.json({ trained: true, status }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/v1/recon/full', authed, async (req, res) => {
+  const target = (req.body || {}).target; if (!target) return res.status(400).json({ error: 'target is required' });
+  try { reconScope.assertInScope(target, { console: isOwner(req.client) }); } catch (e) { return res.status(e.status || 403).json({ error: e.message }); }
+  try {
+    let sess = null; const guarded = recon;   // the server's recon object IS scope-guarded in the operator wiring; here use the guarded module directly
+    const guardedRecon = require('./recon/scope').guardRecon(require('./recon'));
+    const pageFor = async () => { if (!sess) sess = await pool.createSession({ owner: 'recon:full', maxConcurrent: 1 }); return pool.get(sess.sessionId).page; };
+    try { const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {} }); audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains } }); res.json(r); }
+    finally { if (sess) await pool.close(sess.sessionId, 'recon done').catch(() => {}); }
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/v1/engagements', authed, (req, res) => res.json({ engagements: engagement.list() }));
 app.post('/v1/engagements', authed, (req, res) => {
   if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can open an engagement, from the console' });

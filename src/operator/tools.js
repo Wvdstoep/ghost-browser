@@ -419,6 +419,9 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       finally { if (s) await pool.close(s.sessionId, 'recon done').catch(() => {}); }
     });
 
+  R('gb_recon_dataset', 'RECON TRAINING DATASET: how much training data the recon policy model has — episodes, scan runs, distinct targets, module coverage, readiness — and the current model status. Read-only. The owner runs collect/train and a full scan from the console or the app.',
+    obj({}), async () => ({ dataset: ctx.recon.datasetStats(), model: ctx.recon.reconModelStatus() }), { repeatable: true });
+
   R('gb_engagements', 'CLIENT ENGAGEMENTS: list the open and closed audit engagements (client, authorised domains, window, allowed test types). Read-only; the owner opens and closes an engagement from the console.',
     obj({}), async () => ({ engagements: ctx.recon.listEngagements() }), { repeatable: true });
 

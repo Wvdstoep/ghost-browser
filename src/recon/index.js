@@ -150,4 +150,10 @@ module.exports = {
   retestTarget: require('./report').retest,
   reconPlan: require('./director').plan,
   reconRun: require('./director').run,
+  // P1: the recon training dataset, the policy model, and the vulnerable sandbox (docs/SECURITY-RECON-MODEL-PLAN.md)
+  datasetStats: require('./reconDataset').stats,
+  buildDataset: require('./reconDataset').buildDataset,
+  trainReconModel: (opts) => { const m = require('./reconModel'); const rows = require('./reconDataset').buildDataset(); const model = m.train(rows, opts); m.save(model); return m.status(); },
+  reconModelStatus: require('./reconModel').status,
+  rankReconModules: (state) => require('./reconModel').rankModules(require('./reconModel').load() || { perModule: {} }, state),
 };
