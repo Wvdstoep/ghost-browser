@@ -131,6 +131,7 @@ module.exports = {
   evaluateTokenSamples: require('./tokenRandomnessAuditor').evaluateSamples,
   auditWebauthn: require('./webauthnAuditor').auditWebauthn,
   evaluateBrowserBehavior: require('./browserBehaviorAuditor').evaluate,
+  auditBrowserBehavior: require('./browserBehaviorAuditor').auditBrowserBehavior,   // the director's client-side stage calls this (was unexported → "in-browser behaviour: not wired")
   auditSessionLifecycle: require('./sessionLifecycleAuditor').auditSessionLifecycle,
   auditSseStreams: require('./sseAuditor').auditSseStreams,
   auditRefreshTokens: require('./refreshTokenAuditor').auditRefreshTokens,

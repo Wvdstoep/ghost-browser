@@ -182,7 +182,12 @@ function toChat(r, { prompt = '' } = {}) {
   if (clean.length) L.push('', `### Checked, nothing found (${clean.length})`, clean.join(', ') + '.');
   const not = [...failed, ...skipped];
   if (not.length) { L.push('', `### Did not run (${not.length})`); for (const x of not) L.push(`- ${nameOf(x.module)}: ${plain(x.why, 140)}`); }
-  if ((r.authedAvailable || []).length) L.push('', '### Needs a test account', r.authedAvailable.map((a) => plain(a.note || a.module)).join(', ') + '.');
+  if (r.authedRun) {
+    // the signed-in run DID run the state-changing modules it had inputs for; their findings are already in the sections above
+    const ar = r.authedRun;
+    if ((ar.ran || []).length) L.push('', `### Authenticated checks (signed in)`, (ar.ran).map((a) => `${plain(a.note || a.module)}${a.findings ? ` — ${a.findings} finding(s)` : ' — nothing found'}`).join('; ') + '.');
+    if ((ar.needs || []).length) { L.push('', '### Still needs an input', 'These signed-in checks did not run — each needs something a crawl cannot invent:'); for (const n of ar.needs) L.push(`- ${plain(n.note || n.module)}: ${plain(n.why, 160)}`); }
+  } else if ((r.authedAvailable || []).length) L.push('', '### Needs a test account', r.authedAvailable.map((a) => plain(a.note || a.module)).join(', ') + '.');
   if (older > 0) L.push('', `${older} earlier finding(s) on this target did not come back in this run.`);
   return L.join('\n') + '\n';
 }

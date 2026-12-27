@@ -2064,9 +2064,15 @@ app.post('/v1/recon/full', authed, async (req, res) => {
   // profile, so the recon session reaches authenticated pages. Read-only still: the sweep never submits a form or
   // changes state — state-changing audits stay listed as needing the owner's go-ahead, never auto-run.
   const profile = body.profile ? require('./profiles').safeName(body.profile) : null;
+  // Optional: once verified signed in, also run the state-changing AUTHED modules (session/logout, enumeration,
+  // password-reset, uploads, …). Each needs inputs a crawl cannot invent; the owner may supply the test account's
+  // email/password. Credentials and the session cookie stay in-process — never logged, never put in a finding.
+  const wantAuthedModules = !!body.authedModules;
+  const authEmail = String(body.authEmail || '').slice(0, 200).trim();
+  const authPassword = String(body.authPassword || '').slice(0, 200);
   try {
     const guardedRecon = require('./recon/scope').guardRecon(require('./recon'));
-    let sess = null, authedActive = false;
+    let sess = null, authedActive = false, authCtx = null;
     // When a profile is given, open its session eagerly and VERIFY it actually carries a login for the target before
     // claiming the run is signed in — otherwise the report would claim "signed in" for a crawl that ran as a visitor
     // (a profile with only a cosmetic cookie, or a sign-in the owner never completed). A login is a real session cookie:
@@ -2078,12 +2084,16 @@ app.post('/v1/recon/full', authed, async (req, res) => {
         const ctx = pool.get(sess.sessionId).context;
         const cookies = (await ctx.cookies(u.origin)) || [];
         authedActive = sessionLooksAuthed(cookies, u.host);
+        if (authedActive && wantAuthedModules) {
+          const session = cookies.map((c) => `${c.name}=${c.value}`).join('; ');   // the signed-in cookie header, for the authed modules
+          authCtx = { session, creds: (authEmail ? { email: authEmail, password: authPassword } : null) };
+        }
       } catch { /* if we cannot read cookies, treat as not verified */ }
     }
     const pageFor = async () => { if (!sess) sess = await pool.createSession({ owner: 'recon:full', maxConcurrent: 1 }); return pool.get(sess.sessionId).page; };
     try {
-      const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {}, tag: profile ? { authed: authedActive, authRequested: true, profile } : null });
-      audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains, authed: authedActive, authRequested: !!profile, profile } });
+      const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {}, tag: profile ? { authed: authedActive, authRequested: true, profile } : null, auth: authCtx });
+      audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains, authed: authedActive, authRequested: !!profile, authedModules: wantAuthedModules && !!authCtx, profile } });
       res.json({ ...r, chat: require('./recon/report').toChat(r, { prompt: String(body.prompt || '').slice(0, 4000) }) });
     }
     finally { if (sess) await pool.close(sess.sessionId, 'recon done').catch(() => {}); }

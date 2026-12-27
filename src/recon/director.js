@@ -171,7 +171,27 @@ const FOLLOWUPS = {
   cacheable:  { source: 'web_cache', run: (recon, origin, lead) => recon.auditWebCacheDeception(origin, { endpoints: [lead.path] }) },
 };
 
-async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random, adaptive = true, maxFollowUps = 16, tag = null } = {}) {
+/*
+ * AUTHENTICATED STAGE (2026-12-27). Once a run is VERIFIED signed in (authState.js), the state-changing modules the
+ * sweep only listed can actually run — but each needs inputs a crawl cannot invent (a login/reset endpoint, the test
+ * account's email/password, a named no-op action, a second account). So we run only what the signed-in session plus
+ * what the owner supplied can satisfy, and surface the rest precisely as "still needs X" — never a blind guess, never
+ * a destructive action without the owner's input. Auth endpoints are taken ONLY from what the crawl actually found
+ * (never origin+/login guesses), so we only ever POST to endpoints the site really exposed.
+ */
+function deriveAuthUrls(origin, endpoints = []) {
+  const abs = (u) => { try { return new URL(u, origin).href; } catch { return null; } };
+  const paths = (endpoints || []).map((e) => (typeof e === 'string' ? e : e && (e.url || e.endpoint || e.path))).filter(Boolean);
+  const find = (re) => { const hit = paths.find((p) => re.test(String(p))); return hit ? abs(hit) : null; };
+  return {
+    loginUrl:  find(/\/(login|signin|sign-in|auth\/(login|signin|local)|sessions?)(\b|\/|\?|$)/i),
+    signupUrl: find(/\/(signup|sign-up|register|registration)(\b|\/|\?|$)/i),
+    resetUrl:  find(/\/(forgot[-_]?password|reset[-_]?password|password[-_/](reset|forgot)|recover(y)?)(\b|\/|\?|$)/i),
+    uploadUrl: find(/\/(upload|uploads|attachments?|media\/upload|avatar\/?upload)(\b|\/|\?|$)/i),
+  };
+}
+
+async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random, adaptive = true, maxFollowUps = 16, tag = null, auth = null } = {}) {
   const epTag = tag && typeof tag === 'object' ? tag : null;   // merged into every episode, e.g. { authed:true, profile } for a signed-in run
   const p = plan(target, { havePage: !!pageFor, shuffle, rng });
   if (p.error) return p;
@@ -244,14 +264,63 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
     adaptiveInfo = { endpointsSeen: ctx.endpoints.length, leads: leads.length, followed, newFindings: adaptiveFindings };
   }
 
+  // ── authenticated stage: the state-changing modules, now that the session is VERIFIED signed in ──
+  let authedInfo = null;
+  if (epTag && epTag.authed && auth && typeof auth === 'object') {
+    const email = (auth.creds && auth.creds.email) || '';
+    const password = (auth.creds && auth.creds.password) || '';
+    const session = auth.session || '';                       // cookie header string for the origin, e.g. "ac_session=…; lng=en"
+    const urls = deriveAuthUrls(p.origin, ctx.endpoints);
+    const authRan = [], authNeeds = []; let authFindings = 0;
+    const call = async (module, source, note, fn) => {
+      if (Date.now() - started > maxMs) { authNeeds.push({ module, note, why: 'time budget reached' }); return; }
+      onStep({ stage: 'authed', module, status: 'running' });
+      let res = null, err = null;
+      try { res = await fn(); if (res && res.error && !(res.findings || []).length) throw new Error(res.error); }
+      catch (e) { err = String(e && e.message || e).slice(0, 160); }
+      const f = (res && res.findings) || [];
+      if (res && !err) {
+        try { if (recon.ingestAuditData) recon.ingestAuditData(key, { findings: f }, { source }); } catch { /* keep going */ }
+        authFindings += f.length; for (const x of f) allFindings.push(x); authRan.push({ module, source, note, findings: f.length });
+      } else authNeeds.push({ module, note, why: err || 'no result' });
+      recordEpisode({ ...(epTag || {}), at: new Date().toISOString(), target: key, stage: 'authed', module, source, runId, findings: f.length, severities: tally(f), keys: f.map((x) => String(x.key || x.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
+      onStep({ stage: 'authed', module, status: err ? 'failed' : 'done', findings: f.length });
+    };
+    const skip = (module, note, why) => authNeeds.push({ module, note, why });
+
+    // Account enumeration — read-only (no password tried, no account made); needs the test email + a discovered form.
+    if (email && (urls.loginUrl || urls.signupUrl || urls.resetUrl)) await call('auditEnumeration', 'enumeration', 'account enumeration', () => recon.auditEnumeration({ loginUrl: urls.loginUrl, signupUrl: urls.signupUrl, resetUrl: urls.resetUrl, existingEmail: email }));
+    else skip('auditEnumeration', 'account enumeration', email ? 'no login / signup / reset endpoint was discovered in the crawl' : 'needs the test account email');
+
+    // Password-reset flow — triggers the "we sent an email" path for the test address; needs the reset endpoint + email.
+    if (email && urls.resetUrl) await call('auditPasswordReset', 'password_reset', 'password-reset flow', () => recon.auditPasswordReset({ resetUrl: urls.resetUrl, email }));
+    else skip('auditPasswordReset', 'password-reset flow', !email ? 'needs the test account email' : 'no password-reset endpoint was discovered in the crawl');
+
+    // Session fixation & logout — logs in to measure the session; needs the test email + password and a login form.
+    if (email && password && urls.loginUrl) await call('auditSessionLifecycle', 'session_lifecycle', 'session fixation & logout', () => recon.auditSessionLifecycle({ loginUrl: urls.loginUrl, logoutUrl: urls.logoutUrl || undefined, protectedUrl: p.origin, username: email, password }));
+    else skip('auditSessionLifecycle', 'session fixation & logout', (email && password) ? 'no login endpoint was discovered in the crawl' : 'needs the test account email and password');
+
+    // Upload pipeline — posts tiny harmless files; uses the signed-in session; needs a discovered upload endpoint.
+    if (urls.uploadUrl) await call('auditUploads', 'upload_pipeline', 'upload pipeline', () => recon.auditUploads({ endpoint: urls.uploadUrl, headers: session ? { cookie: session } : {} }));
+    else skip('auditUploads', 'upload pipeline', 'no upload endpoint was discovered in the crawl');
+
+    // These need inputs one synced session cannot supply — surfaced precisely, never guessed, never auto-run.
+    skip('auditRefreshTokens', 'refresh-token rotation', 'needs an OAuth refresh token — a cookie session does not expose one');
+    skip('auditCsrf', 'CSRF on a no-op action', 'needs a harmless no-op action URL you name (a setting re-set to its current value)');
+    skip('auditDualTenantIsolation', 'cross-tenant isolation', 'needs a SECOND test account signed into a second profile');
+    skip('auditDataRetention', 'data kept after deletion', 'changes state (deletes, then checks) — run it by hand with a throwaway record');
+
+    authedInfo = { ran: authRan, needs: authNeeds, findings: authFindings, urls };
+  }
+
   try { if (typeof recon.recordRun === 'function') recon.recordRun(key, { at: new Date(started).toISOString(), modules: ran.length, failed: failed.length, durationMs: Date.now() - started }); } catch { /* the answer still stands */ }
   const chains = (typeof recon.correlateTarget === 'function' ? recon.correlateTarget(key) : { chains: [] });
   const report = (typeof recon.buildReport === 'function' ? recon.buildReport(key) : null);
   return {
-    target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0) + (adaptiveInfo ? adaptiveInfo.newFindings : 0), chains: (chains.chains || []).length,
-    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, authed: !!(epTag && epTag.authed), authedRequested: !!(epTag && epTag.authRequested), profile: (epTag && epTag.profile) || null, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
+    target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0) + (adaptiveInfo ? adaptiveInfo.newFindings : 0) + (authedInfo ? authedInfo.findings : 0), chains: (chains.chains || []).length,
+    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, authedRun: authedInfo, authed: !!(epTag && epTag.authed), authedRequested: !!(epTag && epTag.authRequested), profile: (epTag && epTag.profile) || null, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
   };
 }
 function tally(findings) { const t = {}; for (const f of findings) { const s = String(f.severity || 'INFO').toUpperCase(); t[s] = (t[s] || 0) + 1; } return t; }
 
-module.exports = { plan, run, STAGES, AUTHED, episodesFile, fileLikeEndpoint, classifyEndpoint, buildLeads, FOLLOWUPS };
+module.exports = { plan, run, STAGES, AUTHED, episodesFile, fileLikeEndpoint, classifyEndpoint, buildLeads, FOLLOWUPS, deriveAuthUrls };

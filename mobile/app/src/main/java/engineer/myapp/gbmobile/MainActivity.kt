@@ -2521,13 +2521,31 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     /** Run the whole recon signed in, on the SAME per-site profile the sign-in opened — derived from the target the
-     *  identical way (recon-<host>), never the App Map's audit profile (which may not be where the login was synced). */
+     *  identical way (recon-<host>), never the App Map's audit profile (which may not be where the login was synced).
+     *  First offers to take the test account's email (+ password) — OPTIONAL, and the only thing that unlocks the
+     *  state-changing authed modules (enumeration, password-reset, session fixation). The session cookie alone still
+     *  runs the signed-in crawl and the upload check; the report says precisely what each skipped module still needs. */
     private fun runAuthedRecon(target: String, @Suppress("UNUSED_PARAMETER") profile: String) {
         val url = if (target.startsWith("http")) target else "https://$target/"
         val host = hostOf(url) ?: "site"
         val prof = ProfileRegistry.key("recon-$host").ifBlank { "recon" }
-        runOnUiThread { shellUi.screen.value = "agent" }
-        runDirectorInChat(target, "Run the whole recon on $target, signed in as the test account.", prof)
+        val go = { email: String, password: String ->
+            runOnUiThread { shellUi.screen.value = "agent" }
+            runDirectorInChat(target, "Run the whole recon on $target, signed in as the test account.", prof, authedModules = true, authEmail = email, authPassword = password)
+        }
+        runOnUiThread {
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            val emailIn = android.widget.EditText(this).apply { hint = "test account email (optional)"; inputType = android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS or android.text.InputType.TYPE_CLASS_TEXT; setSingleLine() }
+            val passIn = android.widget.EditText(this).apply { hint = "password (optional — for session checks)"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; setSingleLine() }
+            val box = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0); addView(emailIn); addView(passIn) }
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Authenticated checks")
+                .setMessage("The signed-in crawl runs either way. The test account's email unlocks the enumeration and password-reset checks; the password also unlocks the session-fixation check. Both are optional and are never saved or logged.")
+                .setView(box)
+                .setPositiveButton("Run") { _, _ -> go(emailIn.text.toString().trim(), passIn.text.toString()) }
+                .setNegativeButton("Skip (session only)") { _, _ -> go("", "") }
+                .show()
+        }
     }
 
     private fun assistantOpenLoad() {
@@ -2615,7 +2633,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             Regex("recon|reconnaissance|attack surface|spidering|audit", RegexOption.IGNORE_CASE).containsMatchIn(t)
         return if (looksLikeRecon) url else null
     }
-    private fun runDirectorInChat(target: String, asked: String = target, profile: String? = null) {
+    private fun runDirectorInChat(target: String, asked: String = target, profile: String? = null, authedModules: Boolean = false, authEmail: String = "", authPassword: String = "") {
         val now = System.currentTimeMillis()
         val liveLabel = if (profile != null) "running the whole recon on " + target + " — signed in, no agent" else "running the whole recon on " + target + " — no agent"
         ASSIST.chat.value = (ASSIST.chat.value ?: engineer.myapp.gb.shared.AssistantChatView("recon-" + now, "Recon " + target, emptyList(), null, "recon"))
@@ -2627,6 +2645,11 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             try {
                 val body = JSONObject().put("target", target).put("prompt", asked)
                 if (profile != null) body.put("profile", profile)
+                if (authedModules) {
+                    body.put("authedModules", true)
+                    if (authEmail.isNotBlank()) body.put("authEmail", authEmail)
+                    if (authPassword.isNotBlank()) body.put("authPassword", authPassword)
+                }
                 val r = JSONObject(apiAwait("POST", "/v1/recon/full", body.toString(), 16 * 60L))   // the server allows a recon 15 minutes
                 val reply: String; val status: String
                 if (r.has("error")) { reply = "Could not scan " + target + ": " + r.optString("error"); status = "error" }

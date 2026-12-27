@@ -249,3 +249,64 @@ describe('adaptive depth (phase 1): discovered endpoints become targeted follow-
   });
 });
 
+describe('deriveAuthUrls: only from endpoints the crawl actually found', () => {
+  it('maps discovered login / signup / reset / upload paths to absolute URLs, and leaves the rest null', () => {
+    const u = director.deriveAuthUrls('https://app.example', ['/login', '/api/register', '/forgot-password', '/api/files/upload', '/dashboard']);
+    expect(u.loginUrl).toBe('https://app.example/login');
+    expect(u.signupUrl).toBe('https://app.example/api/register');
+    expect(u.resetUrl).toBe('https://app.example/forgot-password');
+    expect(u.uploadUrl).toBe('https://app.example/api/files/upload');
+  });
+  it('returns null for a form the crawl never saw — never a blind origin+/login guess', () => {
+    const u = director.deriveAuthUrls('https://app.example', ['/about', '/api/products']);
+    expect(u.loginUrl).toBe(null); expect(u.signupUrl).toBe(null); expect(u.resetUrl).toBe(null); expect(u.uploadUrl).toBe(null);
+  });
+});
+
+describe('the authenticated stage runs only when signed in, and only what its inputs allow', () => {
+  const baseRecon = (extra = {}) => ({ ingestAuditData: () => {}, correlateTarget: () => ({ chains: [] }), buildReport: () => ({ findings: [] }),
+    auditSemanticSurface: async () => ({ endpoints: ['/login', '/forgot-password'], findings: [] }), ...extra });
+
+  it('does not run when the run is not verified authed, even if auth inputs are passed', async () => {
+    let enumCalled = false;
+    const recon = baseRecon({ auditEnumeration: async () => { enumCalled = true; return { findings: [] }; } });
+    const r = await director.run('https://app.example', { recon, pageFor: async () => ({}), tag: { authRequested: true, profile: 'recon-app' }, auth: { session: 'ac_session=x', creds: { email: 'a@b.c' } } });
+    expect(r.authedRun).toBe(null);       // authed:true was never set, so the stage is skipped
+    expect(enumCalled).toBe(false);
+  });
+
+  it('runs enumeration + password-reset with an email, and records what still needs an input', async () => {
+    const seen = {};
+    const recon = baseRecon({
+      auditEnumeration: async (a) => { seen.enum = a; return { findings: [{ key: 'account_enumeration', severity: 'MEDIUM', source: 'enumerationAuditor' }] }; },
+      auditPasswordReset: async (a) => { seen.reset = a; return { findings: [] }; },
+    });
+    const r = await director.run('https://app.example', { recon, pageFor: async () => ({}),
+      tag: { authed: true, authRequested: true, profile: 'recon-app' },
+      auth: { session: 'ac_session=x; lng=en', creds: { email: 'tester@app.example' } } });
+    expect(r.authedRun).toBeTruthy();
+    expect(seen.enum.existingEmail).toBe('tester@app.example');
+    expect(seen.enum.loginUrl).toBe('https://app.example/login');
+    expect(seen.reset.resetUrl).toBe('https://app.example/forgot-password');
+    const ranModules = r.authedRun.ran.map((x) => x.module);
+    expect(ranModules).toContain('auditEnumeration');
+    expect(ranModules).toContain('auditPasswordReset');
+    // no password → session fixation did not run and says why
+    const needs = r.authedRun.needs.find((n) => n.module === 'auditSessionLifecycle');
+    expect(needs.why).toMatch(/password/i);
+    // these always need more than one synced session
+    expect(r.authedRun.needs.map((n) => n.module)).toEqual(expect.arrayContaining(['auditRefreshTokens', 'auditCsrf', 'auditDualTenantIsolation', 'auditDataRetention']));
+    expect(r.authed).toBe(true);
+  });
+
+  it('without an email, enumeration is skipped with a reason and never called', async () => {
+    let enumCalled = false;
+    const recon = baseRecon({ auditEnumeration: async () => { enumCalled = true; return { findings: [] }; } });
+    const r = await director.run('https://app.example', { recon, pageFor: async () => ({}),
+      tag: { authed: true, authRequested: true, profile: 'recon-app' }, auth: { session: 'ac_session=x', creds: null } });
+    expect(enumCalled).toBe(false);
+    const n = r.authedRun.needs.find((x) => x.module === 'auditEnumeration');
+    expect(n.why).toMatch(/email/i);
+  });
+});
+

@@ -100,7 +100,7 @@ describe('the director runs in the recon chat and has a UI (owner 2026-12-27)', 
     expect(main).toMatch(/private fun reconTargetIn\(/);
     expect(main).toMatch(/private fun runDirectorInChat\(/);
     expect(main).toMatch(/runDirectorInChat\(tgt, text\.trim\(\)\); return/);
-    const dir = main.slice(main.indexOf('private fun runDirectorInChat'), main.indexOf('private fun runDirectorInChat') + 1200);
+    const dir = main.slice(main.indexOf('private fun runDirectorInChat'), main.indexOf('private fun runDirectorInChat') + 1800);
     expect(dir).toMatch(/\/v1\/recon\/full/);
     expect(dir).not.toMatch(/assistant\/chats|buildBrain|LocalLlm|OllamaClient/);   // no agent, no model
   });
