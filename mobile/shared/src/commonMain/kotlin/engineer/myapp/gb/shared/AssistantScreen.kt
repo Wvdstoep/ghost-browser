@@ -86,6 +86,12 @@ object AssistantHooks {
     var saveManagedAppsJson: ((data: String) -> Unit)? = null
     /** Return all cluster & device profiles available to the user */
     var getAvailableProfiles: (() -> List<String>)? = null
+    /** Open the target in a (synced) profile browser so the owner signs in with a test account; the login copies to the cluster, so a later recon can run SIGNED IN. */
+    var signInForAuthedRecon: ((target: String) -> Unit)? = null
+    /** Run the whole recon SIGNED IN, reusing the login the owner put in the target's profile. */
+    var runAuthedRecon: ((target: String) -> Unit)? = null
+    /** The target whose profile the owner has signed a test account into, so the App Map can offer "Run authenticated checks"; null = none armed. */
+    val authedArmedTarget = mutableStateOf<String?>(null)
 }
 
 class AssistantActions(
@@ -2596,6 +2602,61 @@ private fun AppMapSheet(
                                     Text("Change", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFE5484D))
                                     Spacer(Modifier.width(2.dp))
                                     Icon(Icons.Default.ArrowDropDown, null, tint = Color(0xFFE5484D), modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Authenticated checks: sign in with a test account, then recon runs SIGNED IN (reaches pages a visitor never sees).
+                    if (AssistantHooks.signInForAuthedRecon != null && targetUrl.isNotBlank()) {
+                        val armed = AssistantHooks.authedArmedTarget.value == targetUrl
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.40f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Lock, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("AUTHENTICATED CHECKS", fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = Color(0xFF10B981))
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (armed) "Signed in. Run the recon again to crawl the app as that test account — it reaches pages and endpoints a visitor never sees."
+                                    else "Open the site in its own profile, sign in once with a test account, then run the recon signed in. Read-only: it never submits a form or changes anything.",
+                                    fontSize = 11.5.sp, color = cs.onSurface.copy(alpha = 0.85f)
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        onClick = { AssistantHooks.signInForAuthedRecon?.invoke(targetUrl) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (armed) cs.surface else Color(0xFF10B981).copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f))
+                                    ) {
+                                        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.OpenInNew, null, tint = Color(0xFF10B981), modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (armed) "Sign in again" else "Open sign-in browser", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF10B981))
+                                        }
+                                    }
+                                    if (armed) {
+                                        Surface(
+                                            onClick = { onClose(); AssistantHooks.runAuthedRecon?.invoke(targetUrl) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFF10B981),
+                                            border = BorderStroke(1.dp, Color(0xFF10B981))
+                                        ) {
+                                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Run authenticated checks", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

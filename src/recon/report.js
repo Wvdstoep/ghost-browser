@@ -136,6 +136,7 @@ function toChat(r, { prompt = '' } = {}) {
   const of = (s) => now.filter((f) => String(f.severity || 'INFO').toUpperCase() === s);
   const ran = r.ran || [], failed = r.failed || [], skipped = r.skipped || [];
   const L = [`### Recon on ${plain(r.target)}`];
+  if (r.authed) L.push(`🔓 **Signed in** as the test account${r.profile ? ` (profile "${plain(r.profile, 40)}")` : ''} — the crawl reached pages a visitor never sees.`);
   L.push(`**${SEV_ORDER.map((s) => `${of(s).length} ${s.toLowerCase()}`).join(' · ')}**`);
   L.push(`${ran.length} checks ran in ${Math.max(1, Math.round((r.durationMs || 0) / 1000))} seconds, without an AI model.`);
   if (r.adaptive && r.adaptive.followed) L.push(`Then ${r.adaptive.followed} deeper probe(s) on endpoints the scan found` + (r.adaptive.newFindings ? ` — ${r.adaptive.newFindings} more finding(s).` : '.'));

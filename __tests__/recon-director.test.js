@@ -97,6 +97,12 @@ describe('the chat answer of a whole recon', () => {
     expect(asked).toContain('**prototype gadgets**: not part of the automatic recon');
     expect(toChat(run)).not.toContain('What you asked for');
   });
+  it('a signed-in run says so at the top with the profile name', () => {
+    const t = toChat({ ...run, authed: true, profile: 'recon-shop' });
+    expect(t).toContain('Signed in');
+    expect(t).toContain('recon-shop');
+    expect(toChat(run)).not.toContain('Signed in');   // an anonymous run never claims it
+  });
   it('knows a plain name for every check the director runs, and survives an empty or failed run', () => {
     const named = Object.values(CHECKS).map((c) => c[0]);
     for (const s of director.STAGES.flatMap((x) => x.steps)) expect(named, s.module).toContain(s.module);
@@ -219,6 +225,15 @@ describe('adaptive depth (phase 1): discovered endpoints become targeted follow-
     const r = await director.run('https://shop.example', { recon, pageFor: async () => ({}), adaptive: false });
     expect(targeted(calls).some((c) => c.opts.endpoints.includes('/api/proxy?url=x'))).toBe(false);
     expect(r.adaptive).toBe(null);
+  });
+  it('a tagged (signed-in) run marks the result authed and names the profile', async () => {
+    const recon = { ingestAuditData: () => {}, auditSemanticSurface: async () => ({ endpoints: [], findings: [] }) };
+    const r = await director.run('https://shop.example', { recon, pageFor: async () => ({}), tag: { authed: true, profile: 'recon-shop' } });
+    expect(r.authed).toBe(true);
+    expect(r.profile).toBe('recon-shop');
+    const anon = await director.run('https://shop.example', { recon, pageFor: async () => ({}) });
+    expect(anon.authed).toBe(false);
+    expect(anon.profile).toBe(null);
   });
   it('maxFollowUps caps how many leads are chased', async () => {
     const calls = [];

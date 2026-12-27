@@ -11,8 +11,8 @@ android {
         applicationId = "engineer.myapp.gbmobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 143
-        versionName = "1.23"
+        versionCode = 144
+        versionName = "1.24"
     }
 
     buildTypes {

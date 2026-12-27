@@ -2055,13 +2055,23 @@ app.post('/v1/recon/train', authed, (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post('/v1/recon/full', authed, async (req, res) => {
-  const target = (req.body || {}).target; if (!target) return res.status(400).json({ error: 'target is required' });
+  const body = req.body || {};
+  const target = body.target; if (!target) return res.status(400).json({ error: 'target is required' });
   try { reconScope.assertInScope(target, { console: isOwner(req.client) }); } catch (e) { return res.status(e.status || 403).json({ error: e.message }); }
+  // Optional: run the crawl SIGNED IN. The owner opens the target in a synced profile on the phone and logs in with a
+  // test account; that login is copied here (POST /v1/profiles/:name/cookies) and applied when a session opens on the
+  // profile, so the recon session reaches authenticated pages. Read-only still: the sweep never submits a form or
+  // changes state — state-changing audits stay listed as needing the owner's go-ahead, never auto-run.
+  const profile = body.profile ? require('./profiles').safeName(body.profile) : null;
   try {
-    let sess = null; const guarded = recon;   // the server's recon object IS scope-guarded in the operator wiring; here use the guarded module directly
     const guardedRecon = require('./recon/scope').guardRecon(require('./recon'));
-    const pageFor = async () => { if (!sess) sess = await pool.createSession({ owner: 'recon:full', maxConcurrent: 1 }); return pool.get(sess.sessionId).page; };
-    try { const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {} }); audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains } }); res.json({ ...r, chat: require('./recon/report').toChat(r, { prompt: String((req.body || {}).prompt || '').slice(0, 4000) }) }); }
+    let sess = null;
+    const pageFor = async () => { if (!sess) sess = await pool.createSession({ owner: 'recon:full', maxConcurrent: 1, profile: profile || undefined, takeover: !!profile }); return pool.get(sess.sessionId).page; };
+    try {
+      const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {}, tag: profile ? { authed: true, profile } : null });
+      audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains, authed: !!profile, profile } });
+      res.json({ ...r, chat: require('./recon/report').toChat(r, { prompt: String(body.prompt || '').slice(0, 4000) }) });
+    }
     finally { if (sess) await pool.close(sess.sessionId, 'recon done').catch(() => {}); }
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

@@ -171,7 +171,8 @@ const FOLLOWUPS = {
   cacheable:  { source: 'web_cache', run: (recon, origin, lead) => recon.auditWebCacheDeception(origin, { endpoints: [lead.path] }) },
 };
 
-async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random, adaptive = true, maxFollowUps = 16 } = {}) {
+async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random, adaptive = true, maxFollowUps = 16, tag = null } = {}) {
+  const epTag = tag && typeof tag === 'object' ? tag : null;   // merged into every episode, e.g. { authed:true, profile } for a signed-in run
   const p = plan(target, { havePage: !!pageFor, shuffle, rng });
   if (p.error) return p;
   const started = Date.now();
@@ -212,7 +213,7 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
       for (const f of findings) allFindings.push(f);
     } else failed.push({ module: step.module, why: err || 'no result' });
     // keys (vuln-type names, never values) let the dataset rebuild the state features at each step (reconDataset.js)
-    recordEpisode({ at: new Date().toISOString(), target: key, stage: step.stage, module: step.module, source: step.source, runId, before, findings: findings.length, severities: tally(findings), keys: findings.map((f) => String(f.key || f.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
+    recordEpisode({ ...(epTag || {}), at: new Date().toISOString(), target: key, stage: step.stage, module: step.module, source: step.source, runId, before, findings: findings.length, severities: tally(findings), keys: findings.map((f) => String(f.key || f.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
     onStep({ stage: step.stage, module: step.module, status: err ? 'failed' : 'done', findings: findings.length });
   }
   // SSE needs the streams the behaviour audit found
@@ -236,7 +237,7 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
       if (res && !err) { try { if (recon.ingestAuditData) recon.ingestAuditData(key, { findings: f }, { source: fu.source }); } catch { /* keep going */ }
         adaptiveFindings += f.length; for (const x of f) allFindings.push(x); }
       else failed.push({ module: fu.source, why: err || 'no result', lead: lead.kind });
-      recordEpisode({ at: new Date().toISOString(), target: key, stage: 'adaptive', module: fu.source, source: fu.source, runId, lead: lead.kind, findings: f.length, severities: tally(f), keys: f.map((x) => String(x.key || x.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
+      recordEpisode({ ...(epTag || {}), at: new Date().toISOString(), target: key, stage: 'adaptive', module: fu.source, source: fu.source, runId, lead: lead.kind, findings: f.length, severities: tally(f), keys: f.map((x) => String(x.key || x.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
       onStep({ stage: 'adaptive', module: fu.source, status: err ? 'failed' : 'done', findings: f.length, lead: lead.kind });
       followed++;
     }
@@ -248,7 +249,7 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
   const report = (typeof recon.buildReport === 'function' ? recon.buildReport(key) : null);
   return {
     target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0) + (adaptiveInfo ? adaptiveInfo.newFindings : 0), chains: (chains.chains || []).length,
-    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
+    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, authed: !!(epTag && epTag.authed), profile: (epTag && epTag.profile) || null, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
   };
 }
 function tally(findings) { const t = {}; for (const f of findings) { const s = String(f.severity || 'INFO').toUpperCase(); t[s] = (t[s] || 0) + 1; } return t; }

@@ -2468,8 +2468,47 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 val combined = (fromCards + fromVm + fromWatcher).filter { it.isNotBlank() }.distinct()
                 if (combined.isNotEmpty()) combined else listOf("default", "operator")
             }
+            // Authenticated recon: open the target in its own synced profile to sign in with a test account, then run the recon SIGNED IN.
+            engineer.myapp.gb.shared.AssistantHooks.signInForAuthedRecon = { target -> runOnUiThread { signInForAuthedRecon(target) } }
+            engineer.myapp.gb.shared.AssistantHooks.runAuthedRecon = { target -> runAuthedRecon(target) }
         }
 
+    }
+
+    /** The cluster profile name a target's authenticated session lives in (the cluster's own name rule: letters, digits, - and _). */
+    private fun authedProfileFor(target: String): String {
+        val host = (hostOf(if (target.startsWith("http")) target else "https://$target/") ?: target)
+        return ProfileRegistry.key("recon-$host").ifBlank { "recon" }
+    }
+
+    /**
+     * Open the target in a profile so the owner signs in once with a test account. A SYNCED profile copies that login to
+     * the cluster (syncLoginForTab → /v1/profiles/:name/cookies), so a recon session opened on it is signed in. If the
+     * profile does not exist yet, route to Profiles with the add form prefilled so the owner chooses "this phone and cluster".
+     */
+    private fun signInForAuthedRecon(target: String) {
+        if (vm.clusterUrl.trim().isEmpty()) { vm.log("! sign in to your cluster first (Settings ▸ Account & sync)"); return }
+        val url = if (target.startsWith("http")) target else "https://$target/"
+        val prof = authedProfileFor(target)
+        val mine = ProfileRegistry.find(vm.registry, prof)
+        if (mine == null) {
+            val host = hostOf(url) ?: ""
+            shellUi.profileAddPrefill.value = prof to host
+            shellUi.profileStatus.value = "Create \"$prof\" as \"this phone and cluster\", open it and sign in with the test account — then come back and run the authenticated checks."
+            shellUi.screen.value = "profiles"
+            return
+        }
+        if (mine.storage != Storage.SYNCED) vm.log("· \"$prof\" is phone-only — its login stays on the phone, so the cluster recon can't use it. Set it to \"this phone and cluster\" in Profiles to run authenticated checks.")
+        engineer.myapp.gb.shared.AssistantHooks.authedArmedTarget.value = target
+        openPlatform(prof, url, exact = true)
+        vm.log("→ sign in with the test account here; then open the App Map and tap \"Run authenticated checks\"")
+    }
+
+    /** Run the whole recon signed in, reusing the login the owner put in the target's profile. */
+    private fun runAuthedRecon(target: String) {
+        val prof = authedProfileFor(target)
+        runOnUiThread { shellUi.screen.value = "agent" }
+        runDirectorInChat(target, "Run the whole recon on $target, signed in as the test account.", prof)
     }
 
     private fun assistantOpenLoad() {
@@ -2557,16 +2596,19 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             Regex("recon|reconnaissance|attack surface|spidering|audit", RegexOption.IGNORE_CASE).containsMatchIn(t)
         return if (looksLikeRecon) url else null
     }
-    private fun runDirectorInChat(target: String, asked: String = target) {
+    private fun runDirectorInChat(target: String, asked: String = target, profile: String? = null) {
         val now = System.currentTimeMillis()
+        val liveLabel = if (profile != null) "running the whole recon on " + target + " — signed in, no agent" else "running the whole recon on " + target + " — no agent"
         ASSIST.chat.value = (ASSIST.chat.value ?: engineer.myapp.gb.shared.AssistantChatView("recon-" + now, "Recon " + target, emptyList(), null, "recon"))
             .let { c -> c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("user", asked, now),
-                live = engineer.myapp.gb.shared.AssistantLive("recon-" + now, "running the whole recon on " + target + " — no agent", 1, emptyList(),
+                live = engineer.myapp.gb.shared.AssistantLive("recon-" + now, liveLabel, 1, emptyList(),
                     listOf(engineer.myapp.gb.shared.AssistantStep("recon", "Director", "", "perimeter → network → surface → application → client-side → chains")), now)) }
         shellUi.agentBusy.value = true
         agentExec.execute {
             try {
-                val r = JSONObject(apiAwait("POST", "/v1/recon/full", JSONObject().put("target", target).put("prompt", asked).toString(), 16 * 60L))   // the server allows a recon 15 minutes
+                val body = JSONObject().put("target", target).put("prompt", asked)
+                if (profile != null) body.put("profile", profile)
+                val r = JSONObject(apiAwait("POST", "/v1/recon/full", body.toString(), 16 * 60L))   // the server allows a recon 15 minutes
                 val reply: String; val status: String
                 if (r.has("error")) { reply = "Could not scan " + target + ": " + r.optString("error"); status = "error" }
                 else if (r.optString("chat").isNotBlank()) { reply = r.optString("chat"); status = "done" }   // the whole answer, written by the server (report.js toChat)
