@@ -92,6 +92,8 @@ object AssistantHooks {
     var runAuthedRecon: ((target: String, profile: String) -> Unit)? = null
     /** The target whose audit profile the owner has signed a test account into, so the App Map can offer "Run authenticated checks"; null = none armed. */
     val authedArmedTarget = mutableStateOf<String?>(null)
+    /** The exact profile the sign-in opened (auto-created if needed), so the recon runs on that same profile. */
+    val authedArmedProfile = mutableStateOf<String?>(null)
 }
 
 class AssistantActions(
@@ -2624,10 +2626,10 @@ private fun AppMapSheet(
                                     Text("AUTHENTICATED CHECKS", fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = Color(0xFF10B981))
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                // Uses the SAME audit session profile shown above — sign in and the recon both run in it, so they can never disagree.
+                                // One tap: the app makes the profile (synced) and opens the site in it; the recon then runs in that SAME profile.
                                 Text(
-                                    if (armed) "Sign-in opened in profile \"$appProfile\". After you log in there, tap Run authenticated checks — the recon crawls as that account and reaches pages a visitor never sees. (If it still says it ran as a visitor, the login didn't reach the cluster — make sure \"$appProfile\" is set to \"this phone and cluster\".)"
-                                    else "Sign in to the target in the \"$appProfile\" profile (the one above), then run the recon signed in. Read-only: it never submits a form or changes anything. Change the profile with Change above.",
+                                    if (armed) "A tab opened in its own signed-in profile. Log in there with the test account, then tap Run authenticated checks — the recon crawls as that account and reaches pages a visitor never sees."
+                                    else "One tap opens the site in its own profile (made and synced for you) so you can sign in; then run the recon signed in. Read-only: it never submits a form or changes anything.",
                                     fontSize = 11.5.sp, color = cs.onSurface.copy(alpha = 0.85f)
                                 )
                                 Spacer(Modifier.height(8.dp))

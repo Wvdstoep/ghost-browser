@@ -2477,32 +2477,51 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     /**
-     * Open the target in the audit session profile so the owner signs in once with a test account. A SYNCED profile copies
-     * that login to the cluster (syncLoginForTab → /v1/profiles/:name/cookies), so a cluster recon opened on the same
-     * profile is signed in. `profile` is the App Map's selected audit profile — never a parallel one, so what the owner
-     * signs into and what the recon uses are the same name.
+     * One tap: make sure the audit profile exists (create it SYNCED automatically — no Profiles-page detour), then open a
+     * tab in it at the target so the owner just signs in. SYNCED means the login copies to the cluster
+     * (syncLoginForTab → /v1/profiles/:name/cookies), so a cluster recon opened on the same profile is signed in.
+     * `profile` is the App Map's selected audit profile; if it is blank/"default" we use a dedicated per-site profile so a
+     * site login never lands in the shared default jar. What the owner signs into and what the recon uses are one name.
      */
     private fun signInForAuthedRecon(target: String, profile: String) {
-        if (vm.clusterUrl.trim().isEmpty()) { vm.log("! sign in to your cluster first (Settings ▸ Account & sync)"); return }
         val url = if (target.startsWith("http")) target else "https://$target/"
-        val prof = ProfileRegistry.key(profile).ifBlank { "default" }
-        val mine = ProfileRegistry.find(vm.registry, prof)
-        if (mine == null) {
-            val host = hostOf(url) ?: ""
-            shellUi.profileAddPrefill.value = prof to host
-            shellUi.profileStatus.value = "Create \"$prof\" as \"this phone and cluster\", open it and sign in with the test account — then come back and run the authenticated checks."
-            shellUi.screen.value = "profiles"
-            return
+        val host = hostOf(url) ?: "site"
+        // A real, specific profile name: the chosen one, unless it is the generic "default" — then one per site.
+        val chosen = ProfileRegistry.key(profile)
+        val prof = if (chosen.isBlank() || chosen == ProfileRegistry.DEFAULT) ProfileRegistry.key("recon-$host").ifBlank { "recon" } else chosen
+        val haveCluster = vm.clusterUrl.trim().isNotEmpty()
+        if (ProfileRegistry.find(vm.registry, prof) == null) {
+            // Auto-create it. SYNCED when the cluster is connected (so the login reaches the cluster recon); else phone-only.
+            if (prof in clusterProfileNames()) {
+                profileUseOnPhone(prof, url, Storage.SYNCED)   // already a cluster profile: just bring it to this phone
+            } else {
+                val where = if (haveCluster) Storage.SYNCED else Storage.DEVICE
+                when (val c = ProfileRegistry.add(vm.registry, prof, where, url, clusterProfileNames())) {
+                    is ProfileRegistry.Change.Ok -> {
+                        savePhoneProfiles(c.list)
+                        if (where == Storage.SYNCED) clusterThenPhone("POST", "/v1/profiles", JSONObject().put("name", prof).put("site", url).toString(), okIfExists = true) { "created \"$prof\" on the cluster" }
+                        vm.log("✓ made the \"$prof\" profile${if (where == Storage.SYNCED) " (this phone + cluster)" else " (this phone)"}")
+                    }
+                    is ProfileRegistry.Change.Refused -> { vm.log("! couldn't make \"$prof\": ${c.why}"); return }
+                }
+            }
+        } else if (haveCluster && ProfileRegistry.find(vm.registry, prof)?.storage != Storage.SYNCED) {
+            // It exists but is phone-only: promote it to synced so the cluster recon can use the login.
+            clusterThenPhone("POST", "/v1/profiles", JSONObject().put("name", prof).put("site", url).toString(), okIfExists = true) {
+                (ProfileRegistry.setStorage(vm.registry, prof, Storage.SYNCED) as? ProfileRegistry.Change.Ok)?.let { savePhoneProfiles(it.list) }
+                "\"$prof\" now syncs with your cluster"
+            }
         }
-        if (mine.storage != Storage.SYNCED) vm.log("· \"$prof\" is phone-only — its login stays on the phone, so the cluster recon can't use it. Set it to \"this phone and cluster\" in Profiles to run authenticated checks.")
         engineer.myapp.gb.shared.AssistantHooks.authedArmedTarget.value = target
-        openPlatform(prof, url, exact = true)
-        vm.log("→ sign in with the test account in \"$prof\"; then open the App Map and tap \"Run authenticated checks\"")
+        engineer.myapp.gb.shared.AssistantHooks.authedArmedProfile.value = prof   // the recon uses the exact profile we just opened
+        openPlatform(prof, url, exact = true)   // selects the profile, opens a tab at the site, jumps to the browser
+        vm.log("→ sign in with the test account here; then tap \"Run authenticated checks\"")
     }
 
-    /** Run the whole recon signed in, reusing the login in the given audit session profile. */
+    /** Run the whole recon signed in, on the EXACT profile the sign-in opened (so it matches what the owner logged into). */
     private fun runAuthedRecon(target: String, profile: String) {
-        val prof = ProfileRegistry.key(profile).ifBlank { "default" }
+        val armed = engineer.myapp.gb.shared.AssistantHooks.authedArmedProfile.value
+        val prof = (if (!armed.isNullOrBlank() && engineer.myapp.gb.shared.AssistantHooks.authedArmedTarget.value == target) armed else ProfileRegistry.key(profile)).ifBlank { "default" }
         runOnUiThread { shellUi.screen.value = "agent" }
         runDirectorInChat(target, "Run the whole recon on $target, signed in as the test account.", prof)
     }
