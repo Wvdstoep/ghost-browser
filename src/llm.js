@@ -17,6 +17,37 @@ const NET_TIMEOUT_MS = 120000;   // a large hosted model thinking about a full p
  * One turn. `messages` is the running transcript, `tools` the JSON-schema tool list; the reply comes
  * back as { content, toolCalls } with toolCalls already normalised to { name, args }.
  */
+/*
+ * NO CREDENTIAL OF OURS GOES TO A MODEL (security roadmap I, 2026-12-27).
+ *
+ * The agent reads pages, files and tool results and passes them on to whatever model host is configured. If one of
+ * this browser's own credentials ends up in that text (a device or API token on a settings page the agent opened, a
+ * key echoed in a tool result, a log line), it would leave for the model host. Every outgoing message is masked:
+ * the platform's own token shapes (gbd_ device, gbt_ API, gbw_ watch keys) and the exact values of the secrets the
+ * server registers (the deployment's API keys, the model key, GPU and screenshot keys). Tokens that belong to the
+ * page under audit (a JWT in localStorage) are NOT masked: reading them is what a security audit does.
+ */
+const OWN_TOKEN = /\bgb[dtw]_[A-Za-z0-9_\-]{16,}/g;
+let secretSource = () => [];
+/** The server tells the model client which values are secrets (a function, read at every call). */
+function setSecretSource(fn) { secretSource = typeof fn === 'function' ? fn : () => []; }
+function maskText(t, secrets) {
+  let out = String(t).replace(OWN_TOKEN, (m) => m.slice(0, 4) + '…[masked]');
+  for (const v of secrets) if (out.includes(v)) out = out.split(v).join('[masked secret]');
+  return out;
+}
+function maskMessages(messages) {
+  let secrets = [];
+  try { secrets = (secretSource() || []).map((v) => String(v || '')).filter((v) => v.length >= 8); } catch { secrets = []; }
+  const walk = (v, depth) => {
+    if (typeof v === 'string') return maskText(v, secrets);
+    if (!v || typeof v !== 'object' || depth > 6) return v;
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
+    const o = {}; for (const [k, x] of Object.entries(v)) o[k] = (k === 'images' ? x : walk(x, depth + 1)); return o;   // images are base64 pictures
+  };
+  return Array.isArray(messages) ? messages.map((m) => walk(m, 0)) : messages;
+}
+
 async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET_TIMEOUT_MS, fetchImpl = fetch, options: extra = null, keepAlive = null }) {
   if (!model) throw Object.assign(new Error('No model is configured — set one in the agent settings.'), { status: 400 });
   const base = String(host || 'https://ollama.com').replace(/\/+$/, '');
@@ -41,7 +72,7 @@ async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET
       },
       body: JSON.stringify({
         model,
-        messages,
+        messages: maskMessages(messages),
         ...(tools && tools.length ? { tools } : {}),
         stream: false,
         options: {
@@ -150,4 +181,4 @@ async function listModels({ host, key, timeoutMs = 20000 } = {}) {
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { chat, testConnection, listModels, KNOWN_CLOUD };
+module.exports = { maskMessages, setSecretSource, chat, testConnection, listModels, KNOWN_CLOUD };

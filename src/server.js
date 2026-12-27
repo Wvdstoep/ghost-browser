@@ -193,6 +193,11 @@ app.use((req, res, next) => {
 });
 /** The person who owns this browser, at their console or on their own device: not a connector, not a machine. */
 const isOwner = (c) => !!(c && c.console && !c.scope);
+/* What the model must never see (llm.js maskMessages, roadmap I 2026-12-27): the deployment's keys and the secret settings. */
+llm.setSecretSource(() => {
+  const st = (() => { try { return settingsStore.read() || {}; } catch { return {}; } })();
+  return [...[...keys.values()].map((k) => k && k.key), st.llmKey, st.gpuKey, st.modalTokenSecret, st.modalTokenId, st.screenSetKey, process.env.LEADFLOW_JWT_SECRET, process.env.RECORDER_PLATFORM_TOKEN];
+});
 /** The owner, or the deployment's own API key (the platform's services): not a minted token, connector, machine or watch key. */
 const trustedCaller = (c) => isOwner(c) || !!(c && c.owner && !c.device && !c.tokenId && !c.watchKey && !c.scope && !c.console);
 /* Every sensitive action, hash-chained (auditLog.js, audit 2026-12-27 F5). Never throws, never blocks the action. */
@@ -3559,7 +3564,7 @@ async function walkComparison(run) {
       try {
         const r = await fetch(`${host}/api/chat`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: run.model, messages: msgs, stream: false,
+          body: JSON.stringify({ model: run.model, messages: llm.maskMessages(msgs), stream: false,
             options: { temperature: 0, num_predict: 400, num_ctx: 8192 } }),
         });
         const j = await r.json();
@@ -5118,8 +5123,18 @@ app.get('/v1/agent/roles/export', authed, (req, res) => {
   const ids = String(req.query.ids || '').split(',').map((s) => s.trim()).filter(Boolean);
   res.json(userRoles.exportPack(ids, req.query.name));
 });
+/*
+ * A ROLE PACK IS CODE FOR THE AGENT (roadmap I, 2026-12-27): it decides which tools the agent reaches for (run_script,
+ * act) and what it is told. Any key could install one. Now only the owner imports a pack, and the pack's content
+ * hash, its roles and the powerful tools they grant are on the audit record, so what was installed can be checked.
+ */
+const POWER_TOOLS = ['act', 'run_script', 'fetch_data', 'upload_file', 'download_file', 'recon_scan', 'session_invalidation_probe'];
 app.post('/v1/agent/roles/import', authed, (req, res) => {
-  try { res.json({ installed: userRoles.importPack(req.body || {}, paletteNames()) }); }
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can install a role pack' });
+  const pack = req.body || {};
+  const roles = Array.isArray(pack.roles) ? pack.roles : [];
+  audit(req, 'roles.import', { target: String(pack.name || '').slice(0, 80), detail: { evidence: auditLog.evidenceHash(pack), roles: roles.map((r) => r && (r.id || r.name)).slice(0, 50), powerTools: [...new Set(roles.flatMap((r) => (r && Array.isArray(r.tools) ? r.tools : []).filter((t) => POWER_TOOLS.includes(t))))] } });
+  try { res.json({ installed: userRoles.importPack(pack, paletteNames()) }); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 
@@ -7872,17 +7887,20 @@ if (_schedTimer.unref) _schedTimer.unref();
 // Create / edit / forget an authored role. Editing and deleting only ever touch the user store, so a
 // built-in cannot be changed or removed through here — to tweak a built-in you clone it into one of
 // your own, which the UI does client-side.
+const rolePower = (r) => (r && Array.isArray(r.tools) ? r.tools.filter((t) => POWER_TOOLS.includes(t)) : []);
 app.post('/v1/agent/roles', authed, (req, res) => {
-  try { res.json(userRoles.save({ ...(req.body || {}), id: null }, paletteNames())); }
+  try { const saved = userRoles.save({ ...(req.body || {}), id: null }, paletteNames()); audit(req, 'roles.create', { target: saved && (saved.id || saved.name), detail: { powerTools: rolePower(saved), evidence: auditLog.evidenceHash(saved || {}) } }); res.json(saved); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 app.put('/v1/agent/roles/:id', authed, (req, res) => {
   if (!userRoles.read(req.params.id)) return res.status(404).json({ error: 'No such authored role — built-ins cannot be edited.' });
-  try { res.json(userRoles.save({ ...(req.body || {}), id: req.params.id }, paletteNames())); }
+  try { const saved = userRoles.save({ ...(req.body || {}), id: req.params.id }, paletteNames()); audit(req, 'roles.update', { target: req.params.id, detail: { powerTools: rolePower(saved), evidence: auditLog.evidenceHash(saved || {}) } }); res.json(saved); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 app.delete('/v1/agent/roles/:id', authed, (req, res) => {
-  res.json({ removed: userRoles.remove(req.params.id) });
+  const removed = userRoles.remove(req.params.id);
+  if (removed) audit(req, 'roles.delete', { target: req.params.id });
+  res.json({ removed });
 });
 
 /*
@@ -7906,7 +7924,7 @@ app.get('/v1/agent/settings', authed, (_req, res) => {
  * every page the agent reads would go there), or send the page screenshots elsewhere. Only the owner and the
  * deployment's own key change them now; the rest of the settings are unchanged.
  */
-const SENSITIVE_SETTINGS = /^(llm(Host|Key|Model)|autoAct|autopilot|gpu|modal|publicUrl|screenSet(On|Url|Key)|routeThroughTailnet|singleBrowser|browserProfile|trainShare)/;
+const SENSITIVE_SETTINGS = /^(llm(Host|Key|Model)|studentHost|autoAct|autopilot|gpu|modal|publicUrl|screenSet(On|Url|Key)|routeThroughTailnet|singleBrowser|browserProfile|trainShare)/;
 app.put('/v1/agent/settings', authed, (req, res) => {
   const body = req.body || {};
   const touched = Object.keys(body).filter((k) => SENSITIVE_SETTINGS.test(k));

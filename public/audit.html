@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audit log</title>
+<style>
+  :root{--bg:#0f1115;--card:#171a21;--line:#252a34;--ink:#e8eaee;--dim:#9aa3b2;--good:#3fb950;--bad:#d65c5c}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.5 "IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header{padding:22px 16px 14px;border-bottom:1px solid var(--line)}
+  h1{margin:0;font-size:20px;font-weight:650}
+  main{padding:18px 16px 60px;max-width:980px}
+  .note{color:var(--dim);font-size:13px;margin:0 0 14px}
+  .status{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+  .ok{color:var(--good)} .bad{color:var(--bad)}
+  .hash{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px;word-break:break-all;color:var(--dim)}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  input,button{font:inherit;color:var(--ink);background:#20242d;border:1px solid var(--line);border-radius:7px;padding:6px 11px}
+  button{cursor:pointer}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:500}
+  td.refused{color:#f0b3b3}
+  .err{background:#2a1a1a;border:1px solid #57302f;color:#f0b3b3;padding:10px 13px;border-radius:8px;margin-bottom:14px}
+</style>
+</head>
+<body>
+<header><h1>Audit log</h1></header>
+<main>
+  <p class="note">Every sensitive action on this browser: sign-ins, tokens and devices, the security scope, settings
+    that decide where data goes, approvals, role changes and security scans. Each entry carries the hash of the one
+    before it, so an entry that is changed, removed or inserted afterwards breaks the chain at that point. Each hash
+    is also kept on a second volume (the anchor). Keep the latest hash somewhere else too if you want to be able to
+    prove later that nothing was rewritten. Only you, signed in here, can read this page.</p>
+  <div id="err"></div>
+  <div class="status" id="status">loading…</div>
+  <div class="bar">
+    <input id="filter" placeholder="filter by action, e.g. token. or recon." autocomplete="off">
+    <button id="reload">Reload</button>
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>When (UTC)</th><th>Action</th><th>By</th><th>Target</th><th>Detail</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function load(){
+  $('err').innerHTML = '';
+  try {
+    const q = new URLSearchParams({ limit: '300', action: $('filter').value.trim() });
+    const r = await fetch('/v1/audit?' + q, { credentials: 'include' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('/v1/audit -> ' + r.status));
+    const v = d.verify || {}, a = v.anchored || {};
+    $('status').innerHTML =
+      (v.ok ? '<b class="ok">Chain verifies</b>' : '<b class="bad">Chain broken at #' + esc(v.brokenAt) + '</b>: ' + esc(v.why)) +
+      ' · ' + esc(v.entries) + ' entries · anchors: ' +
+      (a.ok === true ? '<span class="ok">match (' + esc(a.anchors) + ')</span>' : a.ok === false ? '<span class="bad">' + esc(a.why) + '</span>' : esc(a.why || 'n/a')) +
+      '<div class="hash">latest hash ' + esc(v.last || '') + '</div>';
+    const rows = d.entries || [];
+    $('rows').innerHTML = rows.length ? rows.map(e => {
+      const who = e.actor ? (e.actor.owner || '') + ' (' + (e.actor.via || '') + (e.actor.deviceId ? ' ' + e.actor.deviceId : '') + ')' : '';
+      return '<tr><td>' + esc(e.seq) + '</td><td>' + esc(String(e.at || '').replace('T', ' ').slice(0, 19)) + '</td>' +
+        '<td class="' + (e.outcome === 'refused' ? 'refused' : '') + '">' + esc(e.action) + (e.outcome === 'refused' ? ' (refused)' : '') + '</td>' +
+        '<td>' + esc(who) + '</td><td>' + esc(e.target || '') + '</td><td class="hash">' + esc(e.detail ? JSON.stringify(e.detail) : '') + '</td></tr>';
+    }).join('') : '<tr><td colspan="6" class="note">Nothing recorded yet.</td></tr>';
+  } catch (e) { $('err').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
+}
+$('reload').addEventListener('click', load);
+$('filter').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') load(); });
+load();
+</script>
+</body>
+</html>

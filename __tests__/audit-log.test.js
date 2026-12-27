@@ -3,7 +3,7 @@
  * edited, removed or inserted entry breaks it where it happened; secrets never enter it; a recon result is
  * recorded by the hash of its content, so a stored finding can be checked against the log.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -81,5 +81,32 @@ describe('what goes in', () => {
     log.record('token.mint'); log.record('recon.scan'); log.record('token.revoke');
     expect(log.list().map((e) => e.action)).toEqual(['token.revoke', 'recon.scan', 'token.mint']);
     expect(log.list({ action: 'token.' }).map((e) => e.action)).toEqual(['token.revoke', 'token.mint']);
+  });
+});
+
+describe('the anchor on another volume (roadmap I, 2026-12-27)', () => {
+  let anchorDir;
+  beforeEach(() => { anchorDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-anchor-')); process.env.AUDIT_ANCHOR_DIR = anchorDir; process.env.AUDIT_STDOUT = '0'; log._reset(); });
+  afterEach(() => { delete process.env.AUDIT_ANCHOR_DIR; delete process.env.AUDIT_STDOUT; });
+  it('every entry is anchored, and the chain matches its anchors', () => {
+    for (const t of ['a', 'b', 'c']) log.record('x', { target: t });
+    expect(fs.readFileSync(log.anchorOf(), 'utf8').trim().split('\n')).toHaveLength(3);
+    expect(log.verify()).toMatchObject({ ok: true, anchored: { ok: true, anchors: 3 } });
+  });
+  it('catches a WHOLE chain rewritten consistently from one entry on, which the chain alone cannot', () => {
+    for (const t of ['a', 'b', 'c']) log.record('x', { target: t });
+    // the attacker rewrites entry 2 and recomputes every hash after it: the chain itself verifies again
+    const all = lines().map((l) => JSON.parse(l));
+    all[1].target = 'forged';
+    for (let i = 1; i < all.length; i++) { all[i].prev = all[i - 1].hash; const { hash, ...rest } = all[i]; all[i].hash = require('crypto').createHash('sha256').update(log.canonical(rest)).digest('hex'); }
+    rewrite(all.map((e) => JSON.stringify(e)));
+    const v = log.verify();
+    expect(v.ok).toBe(true);                        // the chain alone is fooled
+    expect(v.anchored).toMatchObject({ ok: false, brokenAt: 2 });
+  });
+  it('catches a truncated log', () => {
+    for (const t of ['a', 'b', 'c']) log.record('x', { target: t });
+    rewrite(lines().slice(0, 2));
+    expect(log.verify().anchored).toMatchObject({ ok: false, brokenAt: 3 });
   });
 });

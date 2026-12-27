@@ -204,3 +204,71 @@ describe('F5/F7: sensitive actions are recorded in the hash chain', () => {
     expect(get).toMatch(/verify: auditLog\.verify\(\)/);
   });
 });
+
+// ── Phase 4 (roadmap I, 2026-12-27): no credential of ours reaches a model; role packs; throwaway sessions ──
+describe('no credential of this browser reaches a model', () => {
+  const llm = require('../src/llm');
+  afterEach(() => llm.setSecretSource(null));
+  it('masks the platform\'s own token shapes and every registered secret, in nested message parts and tool calls', () => {
+    llm.setSecretSource(() => ['sk-live-0123456789abcdef', 'gb_ENVKEY_1234567890', null, 'short']);
+    const out = llm.maskMessages([
+      { role: 'user', content: 'page shows gbd_' + 'a'.repeat(48) + ' and gbt_' + 'B'.repeat(40) },
+      { role: 'tool', content: 'settings: {"llmKey":"sk-live-0123456789abcdef"} key=gb_ENVKEY_1234567890' },
+      { role: 'assistant', tool_calls: [{ function: { name: 'type', arguments: { text: 'gbw_' + 'c'.repeat(30) } } }] },
+    ]);
+    const text = JSON.stringify(out);
+    for (const s of ['a'.repeat(48), 'B'.repeat(40), 'c'.repeat(30), 'sk-live-0123456789abcdef', 'gb_ENVKEY_1234567890']) expect(text).not.toContain(s);
+    expect(text).toContain('[masked secret]');
+  });
+  it('leaves the page\'s own tokens (a JWT under audit) and pictures alone', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop';
+    const out = llm.maskMessages([{ role: 'user', content: 'localStorage token=' + jwt, images: ['gbd_' + 'x'.repeat(40)] }]);
+    expect(out[0].content).toContain(jwt);
+    expect(out[0].images[0]).toBe('gbd_' + 'x'.repeat(40));
+  });
+  it('chat() sends the masked messages, and the server registers its keys and secret settings', async () => {
+    llm.setSecretSource(() => ['topsecret-value-123']);
+    let sent;
+    await llm.chat({ host: 'http://model.test', model: 'm', messages: [{ role: 'user', content: 'x topsecret-value-123' }],
+      fetchImpl: async (u, o) => { sent = JSON.parse(o.body); return { ok: true, status: 200, text: async () => JSON.stringify({ message: { content: 'ok' } }) }; } }).catch(() => {});
+    expect(JSON.stringify(sent.messages)).not.toContain('topsecret-value-123');
+    const server = src('server.js');
+    expect(server).toMatch(/llm\.setSecretSource\(\(\) => \{[\s\S]{0,400}st\.llmKey, st\.gpuKey, st\.modalTokenSecret/);
+    expect(server).toMatch(/messages: llm\.maskMessages\(msgs\)/);   // the student-model replay too
+  });
+});
+
+describe('role packs and roles', () => {
+  const server = src('server.js');
+  it('only the owner installs a role pack, and the pack\'s hash, roles and powerful tools go on the record', () => {
+    const imp = server.slice(server.indexOf("app.post('/v1/agent/roles/import'"), server.indexOf("app.post('/v1/agent/roles/import'") + 700);
+    expect(imp.indexOf('if (!isOwner(req.client)) return res.status(403)')).toBeLessThan(imp.indexOf('userRoles.importPack'));
+    expect(imp).toMatch(/audit\(req, 'roles\.import'[\s\S]*evidence: auditLog\.evidenceHash\(pack\)[\s\S]*powerTools/);
+  });
+  it('creating, editing and deleting a role is recorded', () => {
+    for (const a of ['roles.create', 'roles.update', 'roles.delete']) expect(server).toContain(`'${a}'`);
+  });
+  it('the student model host is an owner-only setting', () => {
+    expect(new Function('return ' + server.match(/const SENSITIVE_SETTINGS = (\/.*\/);/)[1])().test('studentHost')).toBe(true);
+  });
+});
+
+describe('throwaway sessions leave nothing behind', () => {
+  it('a session without a profile is an in-memory browser context, closed with the session', () => {
+    const pool = src('pool.js');
+    const ephemeral = pool.slice(pool.indexOf('const context = await browser.newContext({'), pool.indexOf('const context = await browser.newContext({') + 400);
+    expect(ephemeral).not.toMatch(/userDataDir|launchPersistentContext/);
+    const close = pool.slice(pool.indexOf('async close(id'), pool.indexOf('async close(id') + 5000);
+    expect(close).toMatch(/await s\.context\.close\(\)/);
+  });
+});
+
+describe('the audit log page', () => {
+  it('exists, reads /v1/audit with the owner\'s cookie, and shows the chain and anchor status', () => {
+    const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'audit.html'), 'utf8');
+    expect(page).toContain("fetch('/v1/audit?'");
+    expect(page).toContain("credentials: 'include'");
+    expect(page).toMatch(/anchored/);
+    expect(page).toMatch(/esc\(/);   // everything from the log is escaped before it is shown
+  });
+});

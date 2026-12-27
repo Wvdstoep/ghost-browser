@@ -22,6 +22,17 @@ const path = require('path');
 const crypto = require('crypto');
 
 const fileOf = () => path.join(process.env.PROFILE_DIR || '/profiles', 'audit-log.jsonl');
+/*
+ * THE ANCHOR, OFF THIS VOLUME (roadmap I, 2026-12-27). A chain on one volume proves an entry was not changed on its
+ * own; it cannot prove the WHOLE chain was not rewritten from some entry on. Every entry's seq and hash is also
+ * appended to a file on another volume (the recordings volume in the pod, AUDIT_ANCHOR_DIR to choose) and written to
+ * stdout, so a rewrite of the log has to match a second copy it cannot reach from the profiles volume. verify()
+ * checks the chain against the anchors.
+ */
+const anchorOf = () => {
+  const dir = process.env.AUDIT_ANCHOR_DIR || (fs.existsSync('/recordings') ? '/recordings' : '');
+  return dir ? path.join(dir, '.audit-anchor.jsonl') : '';
+};
 const MAX_BYTES = 10 * 1024 * 1024;     // then the file rolls to audit-log.1.jsonl; the chain continues across it
 const GENESIS = '0'.repeat(64);
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -99,6 +110,9 @@ function record(action, { actor = {}, target = '', detail = undefined, outcome =
     try { if (fs.statSync(file).size > MAX_BYTES) fs.renameSync(file, file.replace(/\.jsonl$/, '.1.jsonl')); } catch { /* no file yet */ }
     fs.appendFileSync(file, JSON.stringify(entry) + '\n', { mode: 0o600 });
     state = { seq: entry.seq, last: entry.hash };
+    const anchor = anchorOf();
+    if (anchor) { try { fs.appendFileSync(anchor, JSON.stringify({ seq: entry.seq, hash: entry.hash, at: entry.at }) + '\n', { mode: 0o600 }); } catch { /* the log itself is written */ } }
+    if (process.env.AUDIT_STDOUT !== '0') { try { process.stdout.write(`[audit] #${entry.seq} ${entry.action} ${entry.outcome} ${entry.hash}\n`); } catch { /* never */ } }
     return { ok: true, seq: entry.seq, hash: entry.hash };
   } catch (e) { return { ok: false, error: e.message }; }
 }
@@ -125,7 +139,26 @@ function verify() {
     if (hashOf(e) !== e.hash) return { ok: false, entries: all.length, brokenAt: e.seq, why: 'its content does not match its hash (it was edited)' };
     prev = e.hash;
   }
-  return { ok: true, entries: all.length, last: prev };
+  return { ok: true, entries: all.length, last: prev, anchored: checkAnchors(all) };
+}
+
+/** The chain against its off-volume anchors: every anchored seq still has the anchored hash, and none is missing. */
+function checkAnchors(all) {
+  const anchor = anchorOf();
+  if (!anchor) return { ok: null, why: 'no anchor volume' };
+  let text = ''; try { text = fs.readFileSync(anchor, 'utf8'); } catch { return { ok: all.length === 0, anchors: 0, ...(all.length ? { why: 'entries exist but no anchors were found' } : {}) }; }
+  const bySeq = new Map(all.map((e) => [e.seq, e.hash]));
+  const first = all.length ? all[0].seq : Infinity;    // entries before a roll are no longer in the files
+  let n = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let a; try { a = JSON.parse(line); } catch { continue; }
+    n++;
+    if (a.seq < first) continue;
+    if (!bySeq.has(a.seq)) return { ok: false, anchors: n, brokenAt: a.seq, why: 'an anchored entry is missing from the log (it was truncated or rewritten)' };
+    if (bySeq.get(a.seq) !== a.hash) return { ok: false, anchors: n, brokenAt: a.seq, why: 'the log entry differs from its anchor (the chain was rewritten)' };
+  }
+  return { ok: true, anchors: n };
 }
 
 /** Newest first, optionally one action (prefix) only. */
@@ -136,4 +169,4 @@ function list({ limit = 100, action = '' } = {}) {
 
 function _reset() { state = null; }
 
-module.exports = { record, actorOf, redact, verify, list, evidenceHash, canonical, GENESIS, _reset, fileOf };
+module.exports = { checkAnchors, anchorOf, record, actorOf, redact, verify, list, evidenceHash, canonical, GENESIS, _reset, fileOf };
