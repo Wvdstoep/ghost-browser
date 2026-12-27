@@ -14,7 +14,7 @@ const { syncAll, transferWhy, backoffMs } = require('../scripts/gb-sync-all');
 const image = 'wvdstoep/ghost-browser:v729';
 const H = 3600 * 1000;
 
-const target = () => ({ metadata: { namespace: 'ghost-browser', name: 'ghost-browser' }, spec: { replicas: 1, selector: { matchLabels: { app: 'ghost-browser' } }, template: { spec: { containers: [{ name: 'ghost-browser', image: 'wvdstoep/ghost-browser:v725' }] } } }, status: { availableReplicas: 1 } });
+const target = () => ({ metadata: { namespace: 'ghost-browser', name: 'ghost-browser' }, spec: { replicas: 1, selector: { matchLabels: { app: 'ghost-browser' } }, template: { spec: { serviceAccountName: 'ghost-browser', containers: [{ name: 'ghost-browser', image: 'wvdstoep/ghost-browser:v725' }] } } }, status: { availableReplicas: 1 } });
 const host = { metadata: { namespace: 'byon-cp-test', name: 'byon-test' }, spec: { template: { spec: { containers: [{ name: 'k3s' }] } } } };
 function runMock() {
   return vi.fn((args) => {

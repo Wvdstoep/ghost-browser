@@ -131,17 +131,79 @@ function targetsIn(args) {
   return out;
 }
 
+/*
+ * IN SCOPE BY NAME IS NOT ENOUGH (security audit 2026-12-27). The scope is a list of NAMES, and the recon engines
+ * connect to whatever a name resolves to, from inside the cluster. A declared domain whose record (or a subdomain's)
+ * points at an internal address would have the engines probe the account's other apps or the platform's own
+ * services. So a target must also resolve to the public internet only (guard.js, every address it answers with).
+ * This applies to the owner at the console too: scope is theirs to decide, the cluster's inside is not.
+ * The cluster's egress policy stays the backstop for a name that changes its answer between check and connect.
+ */
+let resolver = null;                                   // tests inject one (guard.js takes { resolver })
+function _setResolver(r) { resolver = r; }
+async function assertResolvesPublic(targets) {
+  const { assertPublicUrl } = require('../guard');
+  for (const t of [].concat(targets)) {
+    const host = hostOf(t);
+    if (!host) continue;
+    await assertPublicUrl('https://' + host, resolver ? { resolver } : undefined);
+  }
+}
+/** assertInScope (by name) and assertResolvesPublic (by address): what every recon entry point awaits. */
+async function assertReachable(targets, opts = {}) {
+  assertInScope(targets, opts);
+  await assertResolvesPublic(targets);
+}
+
+// Sync recon functions that still open connections (they return promises): resolved like the async ones.
+const NETWORK_SYNC = /^(probe|fetch|grab|inspect)/;
+/*
+ * WHICH CALLS ARE PURE, decided from the recon module itself, not from the object handed to guardRecon: server.js
+ * wraps engines in plain arrows (auditTarget: (t) => recon.auditTarget(t)), which are not AsyncFunctions and would
+ * have skipped the lookup. A name counts as pure only when the recon module's own function of that name is
+ * synchronous and not a network helper. Anything else, a new or an unknown name included, is resolved first.
+ */
+let pure = null;
+function pureNames() {
+  if (pure) return pure;
+  pure = new Set();
+  try {
+    for (const [k, v] of Object.entries(require('./index'))) {
+      if (typeof v === 'function' && !(v.constructor && v.constructor.name === 'AsyncFunction') && !NETWORK_SYNC.test(k)) pure.add(k);
+    }
+  } catch { /* nothing is pure then: every call with a target is resolved */ }
+  return pure;
+}
+
 function guardRecon(recon) {
   return new Proxy(recon, {
     get(obj, name) {
       const fn = obj[name];
       if (typeof fn !== 'function' || UNGUARDED.has(name)) return fn;
+      const connects = !pureNames().has(String(name));
       return function guarded(...args) {
-        assertInScope(targetsIn(args));
-        return fn.apply(obj, args);
+        const targets = targetsIn(args);
+        assertInScope(targets);
+        if (!connects || !targets.length) return fn.apply(obj, args);
+        return assertResolvesPublic(targets).then(() => fn.apply(obj, args));
       };
     },
   });
 }
 
-module.exports = { hostOf, check, assertInScope, add, remove, list, guardRecon, targetsIn };
+/*
+ * A PAGE IS A TARGET TOO (security audit 2026-12-27). guardRecon inspects ARGUMENTS for addresses, and two operator
+ * functions take none: executeSecurityScript(profile, script) runs any script, and auditActivePage(profile) audits,
+ * whatever page that profile has open. A profile name is not an address, so both passed the guard untouched. They
+ * are held to the scope of the page they run on, checked at the moment they run (server.js wires this in).
+ */
+function assertPageInScope(page) {
+  const url = page && typeof page.url === 'function' ? String(page.url() || '') : '';
+  if (!/^https?:\/\//i.test(url)) {
+    const e = new Error(`no in-scope page is open in that profile (it is on "${url.slice(0, 80) || 'nothing'}"): open a page of one of the account's apps or a declared domain first`);
+    e.status = 403; e.outOfScope = true; throw e;
+  }
+  assertInScope(url);
+}
+
+module.exports = { hostOf, check, assertInScope, assertPageInScope, assertResolvesPublic, assertReachable, _setResolver, add, remove, list, guardRecon, targetsIn };

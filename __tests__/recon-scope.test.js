@@ -58,14 +58,15 @@ describe('the operator recon object', () => {
     expect(scope.targetsIn(['shop.my-app.engineer', { endpoints: ['https://b.example/graphql'] }])).toEqual(['shop.my-app.engineer', 'https://b.example/graphql']);
     expect(scope.targetsIn(['facebook', 'document.cookie'])).toEqual([]);   // a profile and a script are no targets
   });
-  it('refuses an out-of-scope call before it runs, and runs an in-scope one', () => {
+  it('refuses an out-of-scope call before it runs, and runs an in-scope one (resolved first: audit 2026-12-27)', async () => {
+    scope._setResolver({ lookup: async () => [{ address: '93.184.216.34' }] });
     const r = scope.guardRecon(fake());
     calls.length = 0;
     expect(() => r.auditTarget('example.org')).toThrow(/recon scope/);
     expect(() => r.auditBola({ targetUrl: 'https://example.org/api' })).toThrow(/recon scope/);
     expect(() => r.auditPolyglotSsti('shop.my-app.engineer', { endpoints: ['https://example.org/x'] })).toThrow(/recon scope/);
     expect(calls).toEqual([]);
-    expect(r.auditTarget('shop.my-app.engineer')).toBe('scanned');
+    await expect(r.auditTarget('shop.my-app.engineer')).resolves.toBe('scanned');
     expect(r.executeSecurityScript('facebook', 'document.cookie')).toBe('ran');
     expect(r.ingestAuditData('example.org')).toBe('kept');   // bookkeeping touches no target
   });
@@ -86,10 +87,14 @@ describe('the agent tools', () => {
 describe('the wiring in server.js', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   it('guards both recon routes, the workflow recon step and the operator recon object', () => {
-    expect(src).toMatch(/app\.post\('\/v1\/recon\/scan'[\s\S]{0,400}reconScope\.assertInScope\(target, \{ console: !!req\.client\.console \}\)/);
-    expect(src).toMatch(/app\.post\('\/v1\/recon\/session-probe'[\s\S]{0,500}reconScope\.assertInScope\(\[loginUrl, passwordChangeUrl, protectedUrl\]/);
-    expect(src).toMatch(/function makeRunRecon\(\)[\s\S]{0,600}assertInScope\(parsed\.origin\)/);
+    expect(src).toMatch(/app\.post\('\/v1\/recon\/scan'[\s\S]{0,400}await reconScope\.assertReachable\(target, \{ console: !!req\.client\.console \}\)/);
+    expect(src).toMatch(/app\.post\('\/v1\/recon\/session-probe'[\s\S]{0,500}await reconScope\.assertReachable\(\[loginUrl, passwordChangeUrl, protectedUrl\]/);
+    expect(src).toMatch(/function makeRunRecon\(\)[\s\S]{0,600}await require\('\.\/recon\/scope'\)\.assertReachable\(parsed\.origin\)/);
     expect(src).toMatch(/recon: require\('\.\/recon\/scope'\)\.guardRecon\(\{/);
+  });
+  it('the two page-bound operator functions are held to the scope of the page they run on (audit 2026-12-27)', () => {
+    expect(src).toMatch(/auditActivePage: async \(profile\) => \{[\s\S]{0,200}assertPageInScope\(s\.page\);\s*return recon\.auditActivePage/);
+    expect(src).toMatch(/executeSecurityScript: async \(profile, script\) => \{[\s\S]{0,200}assertPageInScope\(s\.page\);\s*return recon\.executeSecurityScript/);
   });
   it('lets only the signed-in owner change the scope', () => {
     const post = src.match(/app\.post\('\/v1\/recon\/scope'[\s\S]{0,200}/)[0];

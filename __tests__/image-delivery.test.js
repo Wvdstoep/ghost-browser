@@ -19,7 +19,7 @@ describe('signed browser artifact delivery',()=>{
   expect(()=>importHostedImage(image,[],vi.fn())).toThrow('Invalid');
   expect(()=>importHostedImage(image,prefix,()=>{throw Error('private stderr');})).toThrow('signed browser image transfer failed');
  });
- const target=()=>({metadata:{namespace:'ghost-browser',name:'ghost-browser'},spec:{replicas:1,selector:{matchLabels:{app:'ghost-browser'}},template:{spec:{containers:[{name:'ghost-browser',image:'wvdstoep/ghost-browser:v677'}]}}},status:{availableReplicas:0}});
+ const target=()=>({metadata:{namespace:'ghost-browser',name:'ghost-browser'},spec:{replicas:1,selector:{matchLabels:{app:'ghost-browser'}},template:{spec:{serviceAccountName:'ghost-browser',containers:[{name:'ghost-browser',image:'wvdstoep/ghost-browser:v677'}]}}},status:{availableReplicas:0}});
  const host={metadata:{namespace:'byon-cp-test',name:'byon-test'},spec:{template:{spec:{containers:[{name:'k3s'}]}}}};
  function runMock(){
   return vi.fn(args=>{

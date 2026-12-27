@@ -37,6 +37,8 @@ module.exports = {
 
     const inScope = reconScope.check(target);
     if (!inScope.ok) { ctx.step('note', `recon_scan refused: ${inScope.why}`); ctx.observe(`recon_scan refused: ${inScope.why}. Do not scan it another way; tell the owner.`); return; }
+    try { await reconScope.assertResolvesPublic(target); }
+    catch (e) { ctx.step('note', `recon_scan refused: ${e.message}`); ctx.observe(`recon_scan refused: ${e.message}. Do not scan it another way; tell the owner.`); return; }
 
     ctx.step('note', `Starting security reconnaissance on ${target}`);
     try {
@@ -114,6 +116,8 @@ module.exports = {
 
     const outside = [loginUrl, passwordChangeUrl, protectedUrl].map((u) => reconScope.check(u)).find((r) => !r.ok);
     if (outside) { ctx.step('note', `session_invalidation_probe refused: ${outside.why}`); ctx.observe(`session_invalidation_probe refused: ${outside.why}. Do not test it another way; tell the owner.`); return; }
+    try { await reconScope.assertResolvesPublic([loginUrl, passwordChangeUrl, protectedUrl]); }
+    catch (e) { ctx.step('note', `session_invalidation_probe refused: ${e.message}`); ctx.observe(`session_invalidation_probe refused: ${e.message}. Do not test it another way; tell the owner.`); return; }
 
     ctx.step('note', `Testing concurrent session revocation on ${loginUrl}`);
     try {

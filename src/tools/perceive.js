@@ -1,5 +1,8 @@
 'use strict';
 const { dismissConsent } = require('../inspector');
+const { assertPublicUrl } = require('../guard');
+/** http(s) addresses must be on the public internet (guard.js); other schemes keep their old behaviour. */
+const publicOnly = async (url) => { if (/^https?:\/\//i.test(String(url || '').trim())) await assertPublicUrl(String(url).trim()); };
 /**
  * tools/perceive.js — the three ways the agent finds out where it is.
  *
@@ -264,8 +267,24 @@ module.exports = {
     // outright, which costs a step and teaches nothing.
     const url = /^[a-z]+:\/\//i.test(String(a.url).trim())
       ? String(a.url).trim() : `https://${String(a.url).trim().replace(/^\/+/, '')}`;
+    /*
+     * PUBLIC INTERNET ONLY (security audit 2026-12-27). The browser runs inside the cluster: an address that
+     * resolves inside it (another app of the account, the provisioner) was opened like any other, by a goal from
+     * any key or by text on a page the model obeyed. The HTTP API's navigate route already checked this
+     * (guard.js); the agent's own open did not. Checked before going, and where it LANDED (a redirect is part
+     * of the attack). Other schemes (about:blank, data:) keep their old behaviour.
+     */
+    try { await publicOnly(url); }
+    catch (e) { ctx.step('blocked', `open refused: ${e.message}`); ctx.observe(`Refused to open ${url.slice(0, 200)}: ${e.message}`); return; }
     const openedStep = ctx.step('open', url);
     await ctx.page().goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    try { await publicOnly(ctx.page().url()); }
+    catch (e) {
+      await ctx.page().goto('about:blank').catch(() => {});
+      ctx.step('blocked', `open landed on a refused address: ${e.message}`);
+      ctx.observe(`${url.slice(0, 200)} redirected to an address that cannot be opened (${e.message}); the page was left.`);
+      return;
+    }
     ctx.resetClickLoop();                 // a new page is progress
     await ctx.settle(700);                // let an SPA hydrate / frames attach before the first look
     const an = await ctx.freshAnalysis();

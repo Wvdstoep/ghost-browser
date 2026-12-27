@@ -112,8 +112,22 @@ describe('a script may READ the page; it may never ACT on it', () => {
 describe('fetch_data fetches in this session and cannot act', () => {
   it('uses the browser context\'s own request context (its cookies) and only ever GETs', () => {
     expect(agentSrc).toMatch(/session\.context && session\.context\.request/);
-    expect(agentSrc).toMatch(/rq\.get\(url, \{ timeout: 30000, failOnStatusCode: false \}\)/);
+    expect(agentSrc).toMatch(/rq\.get\(at, \{ timeout: 30000, failOnStatusCode: false, maxRedirects: 0 \}\)/);
     expect(agentSrc).not.toMatch(/rq\.(post|put|patch|delete)\(/);
+  });
+
+  /* Security audit 2026-12-27: a GET with the session's cookies, from inside the cluster. Every hop is checked. */
+  it('checks every address it fetches (redirects included) against the public-internet guard, at most 5 hops', () => {
+    const block = agentSrc.slice(agentSrc.indexOf("case 'fetch_data'"), agentSrc.indexOf("case 'fetch_data'") + 2500);
+    expect(block).toMatch(/for \(let hop = 0; ; hop\+\+\) \{\s*await publicOnly\(at\);/);
+    expect(block).toMatch(/if \(hop >= 5\) throw new Error\('too many redirects'\)/);
+    expect(block).toMatch(/at = new URL\(loc, at\)\.href/);
+  });
+
+  it('publicOnly refuses internal http(s) addresses and leaves other schemes alone', async () => {
+    for (const u of ['http://10.0.0.5/', 'http://127.0.0.1:3000/', 'http://169.254.169.254/', 'http://x.svc.cluster.local/']) await expect(agent.publicOnly(u)).rejects.toThrow();
+    await expect(agent.publicOnly('https://93.184.216.34/')).resolves.toBeUndefined();
+    await expect(agent.publicOnly('about:blank')).resolves.toBeUndefined();
   });
 
   it('refuses anything that is not a full http(s) address', () => {

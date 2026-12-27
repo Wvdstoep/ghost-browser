@@ -1963,7 +1963,7 @@ app.post('/v1/recon/scan', authed, async (req, res) => {
   try {
     const target = req.body?.target || req.query?.target;
     if (!target) return res.status(400).json({ error: 'Target domain or URL is required.' });
-    reconScope.assertInScope(target, { console: !!req.client.console });
+    await reconScope.assertReachable(target, { console: !!req.client.console });
     const result = await recon.auditTarget(target);
     // Automatically ingest findings into the persistent Living App Map
     if (recon.ingestAuditData) {
@@ -2045,7 +2045,7 @@ app.post('/v1/recon/session-probe', authed, async (req, res) => {
     if (!loginUrl || !passwordChangeUrl || !protectedUrl) {
       return res.status(400).json({ error: 'loginUrl, passwordChangeUrl, and protectedUrl are required.' });
     }
-    reconScope.assertInScope([loginUrl, passwordChangeUrl, protectedUrl], { console: !!req.client.console });
+    await reconScope.assertReachable([loginUrl, passwordChangeUrl, protectedUrl], { console: !!req.client.console });
     const result = await recon.testHttpSessionInvalidation({
       loginUrl,
       loginPayload,
@@ -5495,7 +5495,7 @@ function makeRunRecon() {
     const parsed = new URL(value);
     if (parsed.username || parsed.password) throw new Error('Security recon target cannot contain credentials');
     /* An automation runs unattended and may have been written by a key: always in scope (recon/scope.js). */
-    require('./recon/scope').assertInScope(parsed.origin);
+    await require('./recon/scope').assertReachable(parsed.origin);
     if (scan === 'prompt') {
       if (!settingsStore.read().llmModel) throw new Error('Configure an AI model before running a recon starter prompt');
       const goal = String(prompt || '').replaceAll('https://target-domain.com', parsed.origin).trim();
@@ -6954,14 +6954,17 @@ ${g}` : g;
       ...recon,
       auditTarget: (target) => recon.auditTarget(target),
       probeTarget: (target) => recon.runRedteamAudit(target),
+      /* page-bound: held to the scope of the page they run on (recon/scope.js assertPageInScope, audit 2026-12-27) */
       auditActivePage: async (profile) => {
         const s = await sessionFor(profiles.safeName(profile || 'facebook'));
+        require('./recon/scope').assertPageInScope(s.page);
         return recon.auditActivePage(s.page);
       },
       runRedteamAudit: (target) => recon.runRedteamAudit(target),
       testHttpSessionInvalidation: (opts) => recon.testHttpSessionInvalidation(opts),
       executeSecurityScript: async (profile, script) => {
         const s = await sessionFor(profiles.safeName(profile || 'facebook'));
+        require('./recon/scope').assertPageInScope(s.page);
         return recon.executeSecurityScript(s.page, script);
       },
       auditBola: (opts) => recon.auditBola(opts),

@@ -42,9 +42,9 @@ describe('private browser image delivery',()=>{
 describe('owner boundary and recovery integration',()=>{
  it('repairs an already-current image blocked on pulling, using only the matching owner source',()=>{
   const image='wvdstoep/ghost-browser:v676';
-  const sourceBrowser=(ns)=>({metadata:{namespace:ns,name:'ghost-browser'},spec:{replicas:1,template:{spec:{containers:[{name:'ghost-browser',image}],imagePullSecrets:[{name:'regcred'}]}}},status:{availableReplicas:1}});
+  const sourceBrowser=(ns)=>({metadata:{namespace:ns,name:'ghost-browser'},spec:{replicas:1,template:{spec:{serviceAccountName:'ghost-browser',containers:[{name:'ghost-browser',image}],imagePullSecrets:[{name:'regcred'}]}}},status:{availableReplicas:1}});
   const host={metadata:{namespace:'byon-cp-test',name:'byon-test'},spec:{template:{spec:{containers:[{name:'k3s'}]}}}};
-  const nested={metadata:{namespace:'ghost-browser',name:'ghost-browser'},spec:{replicas:1,selector:{matchLabels:{app:'ghost-browser'}},template:{spec:{containers:[{name:'ghost-browser',image}]}}},status:{availableReplicas:0}};
+  const nested={metadata:{namespace:'ghost-browser',name:'ghost-browser'},spec:{replicas:1,selector:{matchLabels:{app:'ghost-browser'}},template:{spec:{serviceAccountName:'ghost-browser',containers:[{name:'ghost-browser',image}]}}},status:{availableReplicas:0}};
   const run=vi.fn((args)=>{
    if(args.includes('secret'))return JSON.stringify({type:'kubernetes.io/dockerconfigjson',data:{'.dockerconfigjson':'fixture'}});
    if(args.includes('pods'))return JSON.stringify({items:[{status:{containerStatuses:[{state:{waiting:{reason:'ImagePullBackOff'}}}]}}]});

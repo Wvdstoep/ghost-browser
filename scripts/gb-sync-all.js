@@ -25,6 +25,35 @@ function syncRegistryCredentials(source, target, prefix, run) {
 }
 
 /*
+ * THE BROWSER'S OWN SERVICE ACCOUNT (security audit 2026-12-27). The recorder Role (create/delete Jobs, read pods
+ * and their logs) was bound to the namespace's `default` account, so EVERY pod in an account's namespace that runs
+ * as `default` (each app the account deployed, the organs) could start Jobs there, not only the browser. The Role
+ * is now bound to `ghost-browser` alone, and the browser runs as that account. A Kyverno rule (gitops
+ * kyverno-policies/gb-recorder-jobs.yaml) lets that account create only a recorder Job: the release image, its
+ * own label, no command override, no Secret in env, emptyDir volumes only, no token.
+ * Kept identical to provisioner cluster-tools-manifests.js ghostBrowserRecorderRbac (a test pins both).
+ */
+const GB_SERVICE_ACCOUNT = 'ghost-browser';
+function recorderIdentity(ns) {
+  return [
+    { apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name: GB_SERVICE_ACCOUNT, namespace: ns } },
+    { apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata: { name: 'ghost-browser-recorder', namespace: ns },
+      rules: [
+        { apiGroups: ['batch'], resources: ['jobs'], verbs: ['create', 'get', 'list', 'watch', 'delete'] },
+        { apiGroups: [''], resources: ['pods', 'pods/log'], verbs: ['get', 'list'] },
+        { apiGroups: ['apps'], resources: ['deployments'], resourceNames: ['ghost-browser'], verbs: ['get'] },
+      ] },
+    { apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: { name: 'ghost-browser-recorder', namespace: ns },
+      subjects: [{ kind: 'ServiceAccount', name: GB_SERVICE_ACCOUNT, namespace: ns }],
+      roleRef: { kind: 'Role', name: 'ghost-browser-recorder', apiGroup: 'rbac.authorization.k8s.io' } },
+  ];
+}
+function ensureRecorderIdentity(ns, prefix, run) {
+  if (!/^[a-z0-9-]{1,63}$/.test(ns)) throw new Error('Invalid namespace');
+  run([...prefix, 'apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: recorderIdentity(ns) }));
+}
+
+/*
  * BACK OFF AFTER A FAILED DELIVERY (2026-11-21). An owned cluster that would not take the 2.7 GB image was sent it
  * again every 15 minutes, 154 times, each attempt a full stream through the node's one disk; etcd shares that disk,
  * and at 10:31 k3s lost its leader election and restarted. A target that failed waits 1, 3, 6, 12, then 24 hours
@@ -42,7 +71,9 @@ function syncAll(image, run, log = console.log, importImage = null, { state = nu
     for (const dep of items) {
       const container = dep.spec.template.spec.containers.find(c => c.name === 'ghost-browser' && /^wvdstoep\/ghost-browser:/.test(c.image));
       if (!container || dep.spec.replicas === 0) continue;
-      if (container.image === image && (!source || dep.status?.availableReplicas > 0)) continue;
+      // A browser still on the namespace's `default` account moves to its own in the same roll (recorderIdentity).
+      const needsIdentity = dep.spec.template.spec.serviceAccountName !== GB_SERVICE_ACCOUNT;
+      if (container.image === image && !needsIdentity && (!source || dep.status?.availableReplicas > 0)) continue;
       const args = [...prefix, '-n', dep.metadata.namespace];
       const name = 'deployment/' + dep.metadata.name;
       try {
@@ -53,7 +84,7 @@ function syncAll(image, run, log = console.log, importImage = null, { state = nu
           const states = pods.flatMap(p => p.status?.containerStatuses || []);
           pullBlocked = states.length > 0 && states.every(s => ['ErrImagePull', 'ImagePullBackOff'].includes(s.state?.waiting?.reason));
         }
-        if (container.image === image && !pullBlocked) continue;
+        if (container.image === image && !pullBlocked && !needsIdentity) continue;
         if (!pullBlocked) {
           const ready = JSON.parse(run([...args, 'exec', name, '-c', container.name, '--', 'node', '-e',
             'fetch("http://127.0.0.1:3000/v1/deploy/readiness",{headers:{authorization:"Bearer "+require("/app/src/keys").parseKeys().keys().next().value}}).then(async r=>{if(!r.ok)throw Error("readiness failed");console.log(JSON.stringify(await r.json()))}).catch(()=>process.exit(1))']));
@@ -84,8 +115,20 @@ function syncAll(image, run, log = console.log, importImage = null, { state = nu
             if (state) { const fails = was && was.image === image ? was.fails + 1 : 1; state[key] = { image, fails, retryAt: now + backoffMs(fails), why: String(e.message || e).slice(0, 320) }; }
             throw e;
           }
-          run([...args, 'patch', name, '--type=strategic', '-p', JSON.stringify({spec:{template:{spec:{containers:[{name:container.name,image,imagePullPolicy:'IfNotPresent'}]}}}})]);
-        } else run([...args, 'set', 'image', name, `${container.name}=${image}`]);
+        }
+        // The identity first (its account must exist before a pod names it), then ONE roll: paused while the image
+        // and the account change together, so the browser restarts once, not twice.
+        if (needsIdentity) {
+          ensureRecorderIdentity(dep.metadata.namespace, prefix, run);
+          run([...args, 'rollout', 'pause', name]);
+        }
+        try {
+          if (prefix.length && importImage) run([...args, 'patch', name, '--type=strategic', '-p', JSON.stringify({spec:{template:{spec:{containers:[{name:container.name,image,imagePullPolicy:'IfNotPresent'}]}}}})]);
+          else run([...args, 'set', 'image', name, `${container.name}=${image}`]);
+          if (needsIdentity) run([...args, 'set', 'serviceaccount', name, GB_SERVICE_ACCOUNT]);
+        } finally {
+          if (needsIdentity) run([...args, 'rollout', 'resume', name]);
+        }
         run([...args, 'rollout', 'status', name, '--timeout=240s']);
         log(`${dep.metadata.namespace}: rolled to ${image}`);
       } catch (error) { failed = true; log(`${dep.metadata.namespace}: rollout deferred: ${error.message}`); }
@@ -187,6 +230,9 @@ function prePullImage(image, prefix, { dep, container, run, log = () => {}, exec
 if (require.main === module) {
   try {
     const run = (args, input) => execFileSync('sudo', ['kubectl', ...args], { input, stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8', timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+    // `node gb-sync-all.js --identity <namespace>`: the release (deploy.sh) gives the platform's own browser its account
+    // before the roll that switches it over.
+    if (process.argv[2] === '--identity') { ensureRecorderIdentity(process.argv[3], [], run); console.log(`${process.argv[3]}: recorder identity applied`); return; }
     const fs = require('node:fs');
     const stateFile = process.env.GB_SYNC_STATE || require('node:path').join(require('node:os').homedir(), '.gb-sync-state.json');
     let state = {}; try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { state = {}; }
@@ -198,4 +244,4 @@ if (require.main === module) {
     if (!ok) process.exitCode = 1;
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { syncAll, syncRegistryCredentials, importHostedImage, prePullImage, transferWhy, pullWhy, backoffMs };
+module.exports = { syncAll, recorderIdentity, ensureRecorderIdentity, GB_SERVICE_ACCOUNT, syncRegistryCredentials, importHostedImage, prePullImage, transferWhy, pullWhy, backoffMs };

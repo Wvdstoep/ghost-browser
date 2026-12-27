@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 const { syncAll } = require('../scripts/gb-sync-all');
 const image = 'wvdstoep/ghost-browser:v674';
-const browser = (namespace, current = 'wvdstoep/ghost-browser:v673', replicas = 1) => ({ metadata: { namespace, name: 'ghost-browser' }, spec: { replicas, template: { spec: { containers: [{ name: 'ghost-browser', image: current }] } } } });
+const browser = (namespace, current = 'wvdstoep/ghost-browser:v673', replicas = 1) => ({ metadata: { namespace, name: 'ghost-browser' }, spec: { replicas, template: { spec: { serviceAccountName: 'ghost-browser', containers: [{ name: 'ghost-browser', image: current }] } } } });
 const host = { metadata: { namespace: 'byon-cp-test', name: 'byon-test' }, spec: { template: { spec: { containers: [{ name: 'k3s', image: 'k3s' }] } } } };
 function mock(root, nested = [], busy = 0) {
   return vi.fn(args => {
@@ -68,5 +68,60 @@ describe('all installed Ghost Browser releases', () => {
     const run = mock([host]);
     run.mockImplementationOnce(() => JSON.stringify({ items: [host] })).mockImplementationOnce(() => { throw Error('offline'); });
     expect(syncAll(image, run, () => {})).toBe(false);
+  });
+});
+
+// Security audit 2026-12-27: the recorder Role was bound to the namespace's `default` account, which every app in an
+// account's namespace runs as. A browser still on `default` moves to its own account in the release roll.
+describe('the browser moves to its own service account in the roll', () => {
+  const { recorderIdentity, GB_SERVICE_ACCOUNT } = require('../scripts/gb-sync-all');
+  const legacy = (namespace, current = 'wvdstoep/ghost-browser:v673') => { const d = browser(namespace, current); delete d.spec.template.spec.serviceAccountName; return d; };
+  const calls = (run) => run.mock.calls.map(([a, input]) => ({ a, input }));
+
+  it('applies the account, Role and binding first, then ONE paused roll switching image and account together', () => {
+    const run = mock([legacy('pod-test')]);
+    expect(syncAll(image, run, () => {})).toBe(true);
+    const seq = calls(run).map(({ a }) => (a[0] === '-n' ? a.slice(2) : a).join(' '));
+    const at = (s) => seq.findIndex((x) => x.startsWith(s));
+    expect(at('apply -f -')).toBeGreaterThan(-1);
+    expect(at('apply -f -')).toBeLessThan(at('rollout pause'));
+    expect(at('rollout pause')).toBeLessThan(at('set image'));
+    expect(at('set image')).toBeLessThan(at('set serviceaccount deployment/ghost-browser ghost-browser'));
+    expect(at('set serviceaccount')).toBeLessThan(at('rollout resume'));
+    expect(at('rollout resume')).toBeLessThan(at('rollout status'));
+    const applied = JSON.parse(calls(run).find(({ a }) => a.includes('apply')).input);
+    expect(applied.items.map((o) => o.kind)).toEqual(['ServiceAccount', 'Role', 'RoleBinding']);
+    expect(applied.items.every((o) => o.metadata.namespace === 'pod-test')).toBe(true);
+  });
+
+  it('moves an already-current browser too (same image, no account yet), but never one that is busy', () => {
+    const run = mock([legacy('current', image)]);
+    syncAll(image, run, () => {});
+    expect(calls(run).some(({ a }) => a.includes('serviceaccount'))).toBe(true);
+    const busy = mock([legacy('busy', image)], [], 1);
+    syncAll(image, busy, () => {});
+    expect(calls(busy).some(({ a }) => a.includes('apply') || a.includes('serviceaccount'))).toBe(false);
+  });
+
+  it('leaves a browser that already has its account and the release alone', () => {
+    const run = mock([browser('done', image)]);
+    syncAll(image, run, () => {});
+    expect(calls(run).some(({ a }) => a.includes('apply') || a.includes('set') || a.includes('pause'))).toBe(false);
+  });
+
+  it('resumes the deployment even when the switch fails, so a browser is never left paused', () => {
+    const run = mock([legacy('pod-test')]);
+    const base = run.getMockImplementation();
+    run.mockImplementation((args, input) => { if (args.includes('image')) throw Error('refused'); return base(args, input); });
+    expect(syncAll(image, run, () => {})).toBe(false);
+    expect(calls(run).some(({ a }) => a.includes('resume'))).toBe(true);
+  });
+
+  it('binds the recorder Role to the browser account only, never to default, and reads only its own deployment', () => {
+    const [sa, role, rb] = recorderIdentity('pod-x');
+    expect(sa.metadata.name).toBe(GB_SERVICE_ACCOUNT);
+    expect(rb.subjects).toEqual([{ kind: 'ServiceAccount', name: 'ghost-browser', namespace: 'pod-x' }]);
+    expect(role.rules.find((r) => r.apiGroups[0] === 'apps').resourceNames).toEqual(['ghost-browser']);
+    expect(role.rules.some((r) => r.resources.includes('secrets'))).toBe(false);
   });
 });
