@@ -124,14 +124,61 @@ function fileLikeEndpoint(endpoints = []) {
     .find((u) => /\b(download|file|attachment|export|docs?)\b|\.(pdf|csv|zip|xlsx?|docx?|json|xml|png|jpe?g)(\?|$)/i.test(u)) || null;
 }
 
-async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random } = {}) {
+/*
+ * ADAPTIVE DEPTH, PHASE 1 (2026-12-27). The sweep DISCOVERS endpoints but only a few checks are handed them; the rest
+ * probe a fixed list of default paths. So an endpoint the crawl actually found is never tested by the SSRF, traversal,
+ * mass-assignment or cache checks. After the sweep, each discovered endpoint becomes a LEAD and the matching check is
+ * re-run TARGETED at it — one level deep, bounded, deduped, in scope (the follow-ups go through the same guarded recon).
+ * It is deterministic (no model): the lead model is Phase 3. classifyEndpoint/buildLeads are pure (tested).
+ */
+const pathOf = (u, origin) => { try { const x = new URL(u, origin); return x.pathname + x.search; } catch { return typeof u === 'string' && u.startsWith('/') ? u : null; } };
+const absOf = (u, origin) => { try { return new URL(u, origin).href; } catch { return null; } };
+
+/** one endpoint string -> the lead kinds it suggests (a check that would dig into it). */
+function classifyEndpoint(raw) {
+  const s = String(raw || '').toLowerCase();
+  const path = s.split('?')[0]; const q = s.includes('?') ? s.split('?')[1] : '';
+  const hasKey = (keys) => keys.find((k) => new RegExp('(^|[?&])' + k + '=').test(q));
+  const out = [];
+  if (/\b(fetch|proxy|preview|webhook|redirect|render|screenshot|thumbnail|image|avatar)\b/.test(path) || hasKey(['url', 'uri', 'target', 'dest', 'feed', 'next', 'return', 'redirect', 'callback', 'link', 'src']))
+    out.push({ kind: 'url_param', param: hasKey(['url', 'uri', 'target', 'dest', 'feed']) || 'url' });
+  if (/\b(download|attachment|file|files|report|invoice|export|doc|docs|template|media|asset)\b/.test(path) || hasKey(['file', 'name', 'path', 'doc', 'template', 'filename', 'f']))
+    out.push({ kind: 'file_param', param: hasKey(['file', 'name', 'path', 'doc', 'template', 'filename', 'f']) || '' });
+  if (/\/api\//.test(path) && /\b(user|users|profile|account|settings|member|members|team|org|billing)\b/.test(path))
+    out.push({ kind: 'writable' });
+  if (/\/workspace\b/.test(path) || (/\/api\//.test(path) && /\b(me|profile|account|dashboard|billing|order|orders|invoice)\b/.test(path)))
+    out.push({ kind: 'cacheable' });
+  return out;
+}
+
+/** discovered endpoints + findings that name an endpoint -> deduped leads [{ kind, path, abs, param }]. */
+function buildLeads(endpoints = [], findings = [], origin = '') {
+  const seen = new Set(), leads = [];
+  const consider = (raw) => {
+    const path = pathOf(raw, origin), abs = absOf(raw, origin); if (!path || !abs) return;
+    for (const c of classifyEndpoint(raw)) { const id = c.kind + '|' + path; if (seen.has(id)) continue; seen.add(id); leads.push({ ...c, path, abs }); }
+  };
+  for (const e of endpoints) consider(typeof e === 'string' ? e : e && (e.url || e.endpoint || e.path));
+  for (const f of findings) { const w = f && (f.endpoint || f.url || f.path); if (w) consider(w); }
+  return leads;
+}
+
+// lead kind -> the targeted follow-up (an EXISTING check, aimed at the one endpoint). source = how it is recorded.
+const FOLLOWUPS = {
+  url_param:  { source: 'cloud_metadata', run: (recon, origin, lead) => recon.auditCloudMetadataBoundaries(origin, { endpoints: [lead.path] }) },
+  file_param: { source: 'path_traversal', run: (recon, origin, lead) => recon.auditPathTraversal({ endpoint: lead.abs, param: lead.param || '' }) },
+  writable:   { source: 'mass_assignment', run: (recon, origin, lead) => recon.auditMassAssignment(origin, { endpoints: [lead.path] }) },
+  cacheable:  { source: 'web_cache', run: (recon, origin, lead) => recon.auditWebCacheDeception(origin, { endpoints: [lead.path] }) },
+};
+
+async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random, adaptive = true, maxFollowUps = 16 } = {}) {
   const p = plan(target, { havePage: !!pageFor, shuffle, rng });
   if (p.error) return p;
   const started = Date.now();
   const runId = 'rr-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 7);
   const key = recordAs || p.origin;   // a stable label for sandbox apps; the fetch still uses p.origin
   const ctx = { endpoints: [], subdomains: [], eventSources: [] };
-  const ran = [], failed = [];
+  const ran = [], failed = [], allFindings = [];
   const argFor = (step) => {
     switch (step.arg) {
       case 'origin': return p.origin;
@@ -162,6 +209,7 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
       if (Array.isArray(res.liveSubdomains || res.subdomains)) ctx.subdomains = [...new Set([...ctx.subdomains, ...(res.liveSubdomains || res.subdomains).map((s) => (typeof s === 'string' ? s : s && s.subdomain)).filter(Boolean)])].slice(0, 200);
       if (Array.isArray(res.observed && res.observed.eventSources)) ctx.eventSources = res.observed.eventSources;
       ran.push({ module: step.module, source: step.source, findings: findings.length });
+      for (const f of findings) allFindings.push(f);
     } else failed.push({ module: step.module, why: err || 'no result' });
     // keys (vuln-type names, never values) let the dataset rebuild the state features at each step (reconDataset.js)
     recordEpisode({ at: new Date().toISOString(), target: key, stage: step.stage, module: step.module, source: step.source, runId, before, findings: findings.length, severities: tally(findings), keys: findings.map((f) => String(f.key || f.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
@@ -171,14 +219,38 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
   if (ctx.eventSources.length && typeof recon.auditSseStreams === 'function') {
     try { const r = await recon.auditSseStreams(ctx.eventSources); if (recon.ingestAuditData && r.findings) recon.ingestAuditData(key, r, { source: 'sse' }); ran.push({ module: 'auditSseStreams', source: 'sse', findings: (r.findings || []).length }); } catch { /* fine */ }
   }
+  // ── adaptive depth: chase the endpoints the sweep discovered with the checks that otherwise used defaults ──
+  let adaptiveInfo = null;
+  if (adaptive) {
+    const leads = buildLeads(ctx.endpoints, allFindings, p.origin);
+    const done = new Set(); let followed = 0, adaptiveFindings = 0;
+    for (const lead of leads) {
+      if (followed >= maxFollowUps || Date.now() - started > maxMs) break;
+      const fu = FOLLOWUPS[lead.kind]; if (!fu) continue;
+      const dk = fu.source + '|' + lead.path; if (done.has(dk)) continue; done.add(dk);
+      onStep({ stage: 'adaptive', module: fu.source, status: 'running', lead: lead.kind });
+      let res = null, err = null;
+      try { res = await fu.run(recon, p.origin, lead); if (res && res.error && !(res.findings || []).length) throw new Error(res.error); }
+      catch (e) { err = String(e && e.message || e).slice(0, 160); }
+      const f = (res && res.findings) || [];
+      if (res && !err) { try { if (recon.ingestAuditData) recon.ingestAuditData(key, { findings: f }, { source: fu.source }); } catch { /* keep going */ }
+        adaptiveFindings += f.length; for (const x of f) allFindings.push(x); }
+      else failed.push({ module: fu.source, why: err || 'no result', lead: lead.kind });
+      recordEpisode({ at: new Date().toISOString(), target: key, stage: 'adaptive', module: fu.source, source: fu.source, runId, lead: lead.kind, findings: f.length, severities: tally(f), keys: f.map((x) => String(x.key || x.title || '').slice(0, 60)).filter(Boolean).slice(0, 40), ok: !err });
+      onStep({ stage: 'adaptive', module: fu.source, status: err ? 'failed' : 'done', findings: f.length, lead: lead.kind });
+      followed++;
+    }
+    adaptiveInfo = { endpointsSeen: ctx.endpoints.length, leads: leads.length, followed, newFindings: adaptiveFindings };
+  }
+
   try { if (typeof recon.recordRun === 'function') recon.recordRun(key, { at: new Date(started).toISOString(), modules: ran.length, failed: failed.length, durationMs: Date.now() - started }); } catch { /* the answer still stands */ }
   const chains = (typeof recon.correlateTarget === 'function' ? recon.correlateTarget(key) : { chains: [] });
   const report = (typeof recon.buildReport === 'function' ? recon.buildReport(key) : null);
   return {
-    target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0), chains: (chains.chains || []).length,
-    ran, failed, skipped: p.skipped, authedAvailable: p.authed, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
+    target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0) + (adaptiveInfo ? adaptiveInfo.newFindings : 0), chains: (chains.chains || []).length,
+    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
   };
 }
 function tally(findings) { const t = {}; for (const f of findings) { const s = String(f.severity || 'INFO').toUpperCase(); t[s] = (t[s] || 0) + 1; } return t; }
 
-module.exports = { plan, run, STAGES, AUTHED, episodesFile, fileLikeEndpoint };
+module.exports = { plan, run, STAGES, AUTHED, episodesFile, fileLikeEndpoint, classifyEndpoint, buildLeads, FOLLOWUPS };

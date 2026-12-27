@@ -138,6 +138,7 @@ function toChat(r, { prompt = '' } = {}) {
   const L = [`### Recon on ${plain(r.target)}`];
   L.push(`**${SEV_ORDER.map((s) => `${of(s).length} ${s.toLowerCase()}`).join(' · ')}**`);
   L.push(`${ran.length} checks ran in ${Math.max(1, Math.round((r.durationMs || 0) / 1000))} seconds, without an AI model.`);
+  if (r.adaptive && r.adaptive.followed) L.push(`Then ${r.adaptive.followed} deeper probe(s) on endpoints the scan found` + (r.adaptive.newFindings ? ` — ${r.adaptive.newFindings} more finding(s).` : '.'));
 
   const tools = [...new Set(String(prompt).match(/gb_[a-z_]+[a-z]/g) || [])];
   if (tools.length) {

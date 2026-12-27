@@ -182,3 +182,55 @@ describe('the director hands each module the argument shape it expects', () => {
   });
 });
 
+describe('adaptive depth (phase 1): discovered endpoints become targeted follow-ups', () => {
+  it('classifyEndpoint tags an endpoint by the check that would dig into it', () => {
+    expect(director.classifyEndpoint('/api/proxy?url=x').map((c) => c.kind)).toContain('url_param');
+    expect(director.classifyEndpoint('/download/report?file=a.pdf').map((c) => c.kind)).toContain('file_param');
+    expect(director.classifyEndpoint('/api/users/42').map((c) => c.kind)).toContain('writable');
+    expect(director.classifyEndpoint('/api/me').map((c) => c.kind)).toContain('cacheable');
+    expect(director.classifyEndpoint('/about')).toEqual([]);                 // a plain page suggests nothing
+  });
+  it('buildLeads dedupes by kind+path and absolutises against the origin', () => {
+    const leads = director.buildLeads(['/api/fetch?url=a', '/api/fetch?url=a', '/about'], [], 'https://shop.example');
+    expect(leads).toHaveLength(1);
+    expect(leads[0]).toMatchObject({ kind: 'url_param', path: '/api/fetch?url=a', abs: 'https://shop.example/api/fetch?url=a' });
+  });
+  // these modules also run once in the main sweep (on default paths), so "targeted" calls are the ones carrying a discovered endpoint.
+  const targeted = (calls) => calls.filter((c) => c.opts && Array.isArray(c.opts.endpoints));
+  it('a follow-up is run against the one discovered endpoint and its findings count + record an episode', async () => {
+    const calls = [];
+    const recon = { ingestAuditData: () => {},
+      auditSemanticSurface: async () => ({ endpoints: ['/api/proxy?url=x'], findings: [] }),
+      auditCloudMetadataBoundaries: async (origin, opts) => { calls.push({ origin, opts }); return { findings: [{ severity: 'high', key: 'ssrf-cloud', endpoint: '/api/proxy?url=x' }] }; },
+    };
+    const steps = [];
+    const r = await director.run('https://shop.example', { recon, pageFor: async () => ({}), onStep: (s) => steps.push(s) });
+    expect(targeted(calls)).toEqual([{ origin: 'https://shop.example', opts: { endpoints: ['/api/proxy?url=x'] } }]);   // aimed at the found endpoint
+    expect(r.adaptive).toMatchObject({ followed: 1, newFindings: 1 });
+    expect(r.findings).toBeGreaterThanOrEqual(1);                            // the deeper finding is in the total
+    expect(steps.some((s) => s.stage === 'adaptive' && s.status === 'done')).toBe(true);
+  });
+  it('adaptive:false disables the follow-up pass (no check is handed a discovered endpoint)', async () => {
+    const calls = [];
+    const recon = { ingestAuditData: () => {},
+      auditSemanticSurface: async () => ({ endpoints: ['/api/proxy?url=x'], findings: [] }),
+      auditCloudMetadataBoundaries: async (origin, opts) => { calls.push({ origin, opts }); return { findings: [] }; },
+    };
+    const r = await director.run('https://shop.example', { recon, pageFor: async () => ({}), adaptive: false });
+    expect(targeted(calls).some((c) => c.opts.endpoints.includes('/api/proxy?url=x'))).toBe(false);
+    expect(r.adaptive).toBe(null);
+  });
+  it('maxFollowUps caps how many leads are chased', async () => {
+    const calls = [];
+    const recon = { ingestAuditData: () => {},
+      auditSemanticSurface: async () => ({ endpoints: ['/api/proxy?url=a', '/api/fetch?url=b', '/api/users/1', '/api/me'], findings: [] }),
+      auditCloudMetadataBoundaries: async (o, opts) => { calls.push(opts); return { findings: [] }; },
+      auditMassAssignment: async (o, opts) => { calls.push(opts); return { findings: [] }; },
+      auditWebCacheDeception: async (o, opts) => { calls.push(opts); return { findings: [] }; },
+    };
+    const r = await director.run('https://shop.example', { recon, pageFor: async () => ({}), maxFollowUps: 2 });
+    expect(r.adaptive.followed).toBe(2);
+    expect(calls.filter((o) => o && Array.isArray(o.endpoints)).length).toBe(2);   // only two leads chased, despite four discovered
+  });
+});
+
