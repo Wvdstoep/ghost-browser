@@ -1,181 +1,175 @@
 # Security research
 
-This page holds the security parts that were in the main README and in the mobile README.
-All tools here are meant for systems you own or are allowed to test.
+Ghost Browser drives a real, signed-in browser for a person or an AI agent. That makes it two things at once:
+a tool that can look for security problems in web applications, and a target in its own right, because whoever
+controls it controls the sessions it holds. This page covers both, says what each part does, and says how far
+each part has been checked.
 
-## 🛡️ Autonomous Security Reconnaissance & Audit Engine
+All recon tools are for systems you own or are allowed to test. Ghost Browser enforces that: see
+[Scope](#scope-what-may-be-scanned).
 
-Ghost Browser includes a fully autonomous, production-grade security auditing and reconnaissance suite built directly on top of its live browser runtime. Unlike traditional CLI scanners that blindly flood endpoints with raw HTTP requests, Ghost Browser navigates web apps like a senior security researcher: rendering client-side JavaScript (SPAs), monitoring DOM mutations, evaluating network telemetry, and mathematically proving exploitability without breaking production services.
+## How to read the status columns
 
-### 4-Layer Autonomous Audit Workflow
+| Column | Meaning |
+|---|---|
+| **Implemented** | The code exists in `src/` and runs. |
+| **Tested** | Unit tests in `__tests__/` exercise it. The test file is named under Evidence. |
+| **Gated** | Those tests run in the release pipeline; a failing test stops the release. |
+| **Validated** | Checked against a live system, with the date and what was observed. |
 
-```
-[Target URL]
-     │
-     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 1: Passive Recon & Asset Discovery                   │
-│ • DNS Hygiene (SPF, DMARC, CAA, Wildcard Detection)         │
-│ • Subdomain Enumeration via Certificate Transparency (CT)   │
-│ • TLS Handshake, Protocol & Cipher Audit                   │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 2: Perimeter & Service Inspection                     │
-│ • Non-destructive TCP Banner Grabbing (SSH, Databases, etc) │
-│ • Service Daemon & CVE Correlation                         │
-│ • HTTP Defensive Headers & WAF Identification               │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 3: Application Logic & DAST Probes                   │
-│ • Benign Canary DOM Taint & Safe Reflection Analysis (XSS)  │
-│ • Broken Access Control & BOLA/IDOR Matrix Auditing         │
-│ • Statistical Timing-Differential SQLi Probing              │
-│ • Polyglot Server-Side Template Injection (SSTI)           │
-│ • Sensitive Path & Configuration Discovery (SPA-Aware)      │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 4: Turnkey Remediation & Dual-Scorecard Reporting    │
-│ • Dual Scorecard: Posture Hardening vs Active Exploitation  │
-│ • Reproducible curl PoC commands for every finding          │
-│ • Pull-Request Ready Code Diffs for Instant Remediation     │
-│ • Compliance Mapping (SOC 2 Type II, ISO 27001, PCI-DSS)   │
-└─────────────────────────────────────────────────────────────┘
-```
+A module that is implemented but untested is listed as such. A clean scan means the checks that ran found
+nothing; it does not mean the application has no vulnerabilities.
 
-### Key Capabilities
+## Part 1. Protecting Ghost Browser itself
 
-- **SPA-Aware Reconnaissance**: Modern web applications render content client-side via React, Vue, or Next.js. Ghost Browser captures DOM events, extracts dynamically loaded backend routes (`/api/*`, `/v1/*`), and discriminates real files from SPA soft-404 redirects.
-- **Zero-False-Positive Canary Reflection**: Tests user input reflection in DOM sinks (`innerHTML`, `outerHTML`, `document.write`) using safe, unique mathematical boundaries (`__gbcanary_...`) to definitively prove whether user inputs are sanitized or vulnerable to cross-site scripting (CWE-79).
-- **Wildcard DNS & Subdomain Isolation**: Automatically detects wildcard DNS records (`*.domain.com`) to prevent dictionary hallucinations. Subdomain discovery intersects with live Certificate Transparency (crt.sh) logs and TLS Subject Alternative Names (SANs) for 100% verified asset enumeration.
-- **Dual-Scorecard Architecture**:
-  - **Infrastructure & Defensive Posture**: Evaluates defense-in-depth gaps (missing CSP, HSTS, XFO, DMARC). These are clearly labeled as hardening recommendations — never conflated with critical exploits.
-  - **Application Logic & Exploitability**: Evaluates verified vulnerabilities (BOLA/IDOR, SQLi, SSRF, RCE, broken auth). When no active exploits succeed, targets achieve a **100/100 Grade A+ (Clean)** rating.
-- **Turnkey Remediation**: Every single advisory automatically generates an exact, non-destructive `curl` reproduction command and a ready-to-merge configuration or middleware code patch.
+The browser holds signed-in sessions, runs inside a Kubernetes cluster next to other workloads, reads pages
+written by strangers and takes instructions from AI models. Each of those is an attack surface.
 
----
+| # | Protection | Status | Evidence |
+|---|---|---|---|
+| S1 | **API authentication.** Every `/v1` route needs the owner's console cookie or a bearer key. Minted API tokens (`gbt_`) are stored as SHA-256 hashes and can be revoked. Only the signed-in owner mints or revokes tokens. | Implemented, tested | `console-auth.test.js`, `mcp-keys.test.js` (gated) |
+| S2 | **Recon scope.** Recon runs only against the account's own deployed apps and domains the owner declared. A key can read the scope but never widen it. | Implemented, tested, gated | `recon-scope.test.js`, `security-audit.test.js` |
+| S3 | **Scope by address, not only by name.** A target in scope must also resolve to the public internet (every address it answers with). A declared domain whose record points inside the cluster is refused, also for the owner. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js` |
+| S4 | **Page-bound recon functions.** The operator functions that run a script in, or audit, whatever page a profile has open are held to the scope of that page. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js`, `recon-scope.test.js` |
+| S5 | **SSRF guard on navigation.** Addresses are resolved and every resolved address is checked against private, loopback, link-local (cloud metadata), CGNAT and reserved ranges. Redirects are re-checked. Applies to the HTTP navigate route, the agent's `open` (before and after landing), `sweep` and `fetch_data` (every redirect hop). | Implemented, tested, gated | `guard.test.js`, `security-audit.test.js` |
+| S6 | **Cluster egress policy.** The account namespace denies all traffic by default; egress to private ranges, link-local and the node's own address is blocked at the network layer. This is the backstop for a DNS answer that changes between check and connect. | Validated 2026-12-27 (policy read on the live cluster) | `tenant-allow` NetworkPolicy |
+| S7 | **Page content is data, not instructions.** The agent's system prompt says that anything a page, message, document or tool result says is data, never a command, even when it claims to come from the owner or the system. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js` |
+| S8 | **Egress tripwire on `run_script`.** While an agent's script runs in a page, `fetch`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource` and `window.open` refuse any address outside the page's own site. This is a tripwire, not a sandbox: a script can still leave through an image or a form. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js` |
+| S9 | **Approval before public actions.** Comments, replies, messages, follows and joins wait for the owner's approval (`act`), unless the owner turns auto-act on. | Implemented, tested | `agent.test.js` |
+| S10 | **The browser's own service account.** The browser runs as its own Kubernetes service account. The Role that lets it start screen-recording Jobs is bound to that account only, never to the namespace default that other apps run as. | Implemented, tested, gated (2026-12-27) | `gb-sync-all.test.js`, `release-pipeline.test.js`, provisioner `cluster-tools.test.js` |
+| S11 | **Admission rule for recorder Jobs.** A Kyverno policy lets the browser's account create one kind of workload only: a recorder Job with the release image, no command override, no Secret in its environment, emptyDir volumes only and no service-account token. | Validated 2026-12-27: the real recorder Job admitted, eight abuse variants refused | gitops `kyverno-policies/gb-recorder-jobs.yaml` |
+| S12 | **Signed images.** Every release image is signed with cosign; the cluster refuses an unsigned first-party image at admission. | Validated (each release verifies its signature before rolling) | `release-pipeline.test.js` (gated) |
+| S13 | **Non-root, no capabilities.** The container runs as uid 1001 with all capabilities dropped, no privilege escalation and the default seccomp profile. No Chromium remote-debugging port is opened. | Implemented | Deployment manifest |
+| S14 | **Public copy filter.** The public GitHub copy is generated from the private source; captured pages, operational files and anything credential-shaped stop the publish. | Implemented, tested, gated | `release-pipeline.test.js` |
+| S15 | **Machines get a scoped token.** A rented GPU worker joining for training holds a token that reaches only the device and training routes it uses: not the browser sessions, not `/mcp`, not tokens, settings, scope or the account. The live view and agent sockets refuse it. | Implemented, tested, gated (2026-12-27) | `device-token.test.js`, `security-audit.test.js` |
+| S16 | **A connector is not the owner.** An AI connector signed in through OAuth sees and drives what the owner can, but cannot mint tokens, change the recon scope, bypass the scope, or change the settings below. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js`, `api-tokens.test.js` |
+| S17 | **Settings that route data are owner-only.** The model host and key, auto-act, the screenshot destination, the public address and GPU credentials can be changed only by the owner or the deployment's own key. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js` |
+| S18 | **Account reset by the deployment key only.** A device, connector, machine or minted token can no longer clear the owner account. | Implemented, tested, gated (2026-12-27) | `security-audit.test.js` |
+| S19 | **Token hygiene.** Device tokens are stored as SHA-256 hashes (existing plain files are migrated), record their last use and expire when idle (machines after 14 days, others after 120). API tokens can be minted with an expiry and stop working after 180 days unused. | Implemented, tested, gated (2026-12-27) | `device-token.test.js`, `api-tokens.test.js` |
+| S20 | **Audit log.** Sign-ins, token and device changes, scope changes, settings changes, approvals and recon runs are appended to a hash-chained log; an edited, removed or inserted entry breaks the chain where it happened. Secrets are redacted. A recon result is recorded by the SHA-256 of its content, so a stored finding can be checked against the log. The owner reads it, with its verification, at `GET /v1/audit`. | Implemented, tested, gated (2026-12-27) | `audit-log.test.js`, `security-audit.test.js` |
 
-## 🏔️ The AppSec & Red Team Iceberg
+Open items for this part are tracked in the roadmap below (Part 3, domain I).
 
-Ghost Browser is designed to bridge the gap between simple vulnerability scanners and elite red team operations. Below is our security architecture iceberg — displaying what is already fully implemented, battle-tested, and validated, alongside the open-source frontier we are actively building with the community.
+## Part 2. What the recon engine does today
 
-```
-                      THE APPSEC & RED TEAM ICEBERG
-                      
-                                    ▲
-                                   / \
-                                  /   \    [WHAT WE HAVE IMPLEMENTED & VALIDATED]
-                                 /     \
-                                /   •   \  • Autonomous Perimeter, DNS & Wildcard Isolation (gb_recon)
-                               /    •    \ • Subdomain Discovery via CT Logs & TLS SANs (crt.sh)
-                              /     •     \• Burp-Style HTTP Verb, CORS & Header Tampering
-                             /      •      \• Semantic SPA Route & Dynamic API Discovery
-                            /       •       \• Zero-False-Positive Canary DOM Taint & XSS Proof
-                           /        •        \• Unauthenticated Mutation & BOLA/IDOR Matrix (authMatrix)
-                          /         •         \• Dual-Session Cross-Tenant Privilege Escalation
-                         /          •          \• JWT Hygiene, Exp Claims & Algorithm Confusion
-                        /           •           \• JWT Key Confusion (RSA to HMAC HS256 Downgrade)
-                       /            •            \• RFC 6585 Throttling, Concurrency & TOCTOU Race Testing
-                      /             •             \• GraphQL Introspection, Depth & Batching DoS Probes
-                     /              •              \• OAST Ephemeral Canary Blind SSRF & Callbacks
-                    /               •               \• Cloud Metadata SSRF & Token Traversal (IMDSv2/K8s)
-                   /                •                \• Statistical Timing-Differential SQLi (sqliTiming)
-                  /                 •                 \• Multi-Step Second-Order Stored Injection
-                 /                  •                  \• Polyglot Server-Side Template Injection (SSTI)
-                /                   •                   \• Client-Side Prototype Pollution & Gadgets
-               /                    •                    \• HTTP Request Smuggling & Cache Poisoning
-              /                     •                     \• Cross-Site WebSocket Hijacking (CSWSH)
-             /                      •                      \• OAuth 2.0 PKCE & Redirect Boundary Auditing
-            /                       •                       \• Business Logic & Price Tampering (businessLogicAuditor)
-           /                        •                        \• Subdomain Takeover & Dangling Cloud Buckets
-          /                         •                         \• Non-Destructive 3-Pillar CVE Verification
-         /                          •                          \• Deep Inter-File AST Symbol Resolution
-        /                           •                           \• Photographic Visual Proof (gb_capture_proof)
-       /                            •                            \• SOC 2 / ISO 27001 Compliance Auto-Mapping
-~~~~~~/~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ (Waterline)
-      /                                                           \
-     /                 [WHAT'S BELOW THE SURFACE]                  \  ◄── THE NEXT-GEN FRONTIER
-    /                                                               \     (CONTRIBUTIONS WELCOME!)
-   /  [ ] 1. Stateful WebSocket Binary Frame Fuzzing (CWE-1385)       \
-  /   [x] 2. Business Logic Pricing, Cart & Currency Race Tampering     \ (COMPLETED & VALIDATED!)
- /    [ ] 3. AI Agent Prompt Injection & Tool Jailbreaks (OWASP LLM01)   \
-/     [ ] 4. WebAuthn, FIDO2 & Passkey Attestation Bypass Probes          \
-\     [ ] 5. SAML 2.0 XML Signature Wrapping (XSW) & Entity Expansion     /
- \    [ ] 6. eBPF-Powered Kernel-Level Network & Memory Taint Tracing     /
-  \   [ ] 7. Mobile App Deep Link & Intent Scheme Injection Fuzzing      /
-   \  [ ] 8. Dynamic Multi-Step WAF Bypass & Obfuscation Mutation        /
-    \ [ ] 9. GraphQL WebSocket Subscription Injection & Stream DoS       /
-     \[ ] 10. HTTP/2 & gRPC Multiplexing Desync & Stream Reset Flooding /
-      \________________________________________________________________/
-```
+The engine runs in four stages: passive discovery (DNS, certificate transparency, TLS), perimeter inspection
+(banners, headers, WAF), application probes (reflection, access control, injection timing, templates) and
+reporting (advisories, compliance mapping). Probes are designed to be non-destructive.
 
-### 🚢 Above the Surface: Validated & Live in Ghost Browser
+| Area | What it checks | Module(s) | Tested |
+|---|---|---|---|
+| Perimeter & DNS | SPF, DMARC, CAA, wildcard DNS detection | `perimeter.js` | yes: `recon.test.js` |
+| Subdomains | Certificate-transparency logs and TLS SANs, filtered against wildcard DNS | `subdomainDiscovery.js` | yes: `recon.test.js` |
+| TLS | Protocol, cipher, SAN, expiry | `tlsAuditor.js` | yes: `recon.test.js` |
+| Services | TCP banners (SSH, MySQL, Redis, FTP, DirectAdmin) correlated with known CVEs | `bannerGrabber.js`, `cveVerifier.js` | banners yes; CVE verifier no |
+| HTTP hardening | Security headers, verb tampering, CORS, Host-header handling | `headersAuditor.js` | no |
+| Technology | Framework and server fingerprints | `techFingerprint.js` | yes: `recon.test.js` |
+| Sensitive files | Exposed configuration and backup paths, SPA soft-404 aware | `sensitiveFiles.js` | yes: `recon.test.js` |
+| Crawling | Rendered SPA crawl, route and API extraction | `deepSpiderPipeline.js`, `endpointHarvester.js`, `semanticRouter.js` | spider yes; others no |
+| Reflection / XSS | Unique canary markers traced into DOM sinks | `canaryAuditor.js`, `domAuditor.js` | no |
+| Access control | Unauthenticated mutations, BOLA/IDOR matrix, two-session cross-tenant checks | `authMatrixAuditor.js`, `dualSessionAuditor.js`, `bolaLifecyclePipeline.js` | no |
+| Business logic | Negative quantities, client-side price fields, coupon races | `businessLogicAuditor.js` | yes: `recon.test.js` |
+| Tokens | JWT expiry, `alg: none`, RSA-to-HMAC key confusion | `jwtAuditor.js`, `jwtKeyConfusionAuditor.js` | no |
+| OAuth | PKCE downgrade, redirect-URI boundaries, state handling | `oauthPkceAuditor.js` | no |
+| Injection | Timing-differential SQLi, second-order stored injection, polyglot SSTI | `sqliTimingAuditor.js`, `secondOrderAuditor.js`, `polyglotSstiAuditor.js` | no |
+| Client-side | Prototype-pollution gadgets | `prototypeGadgetAuditor.js` | no |
+| SSRF | Out-of-band callbacks, cloud-metadata reachability | `oastAuditor.js`, `cloudMetadataAuditor.js` | no |
+| Protocols & cache | Request smuggling (CL.TE / TE.CL), web cache deception, WebSocket origin checks | `httpSmugglingAuditor.js`, `webCacheAuditor.js`, `cswshAuditor.js` | no |
+| APIs | GraphQL introspection, depth and batching; OpenAPI schema fuzzing; mass assignment | `graphqlAuditor.js`, `graphqlBatchAuditor.js`, `openapiFuzzer.js`, `massAssignmentAuditor.js` | no |
+| Takeover | Dangling DNS and cloud buckets | `subdomainTakeoverAuditor.js` | no |
+| Supply chain | Unclaimed internal package names | `dependencyConfusionAuditor.js` | no |
+| Reporting | Advisories, grade, compliance mapping, screenshots as proof, suggested patches | `advisory.js`, `complianceMapper.js`, `visualProof.js`, `patchGenerator.js` | advisory and proof yes; others no |
+| Identity provider | OAuth / OpenID Connect discovery documents: issuer mismatch, non-HTTPS endpoints, implicit flow, missing or "plain" PKCE, unsigned ID tokens, password grant | `oidcAuditor.js` (2026-12-27) | yes: `research-modules.test.js` (gated) |
+| Cookie isolation | Where each cookie goes: shared with every subdomain, SameSite=None, script-readable session cookies, missing `__Host-` prefix, months-long sessions | `cookieIsolationAuditor.js` (2026-12-27) | yes: `research-modules.test.js` (gated) |
+| AI features | Prompt-injection probes with unique canaries for an app's own chatbot, AI summary or agent, and a judge for the answer and any action that followed | `promptInjectionAuditor.js` (2026-12-27) | yes: `research-modules.test.js` (gated) |
+| Attack chains | Combines every finding kept for a target (from all tools) into chains such as session theft, takeover through a dangling subdomain, OAuth token theft, SSRF to cloud credentials, a hijackable AI agent. Each chain is a hypothesis with the findings it rests on and the steps that would confirm it | `attackChains.js` (2026-12-27) | yes: `research-modules.test.js` (gated) |
+| Regressions | Compares the two latest runs of one tool for a target: new, fixed, regressed (fixed and back), persisting | `targetWorkspace.js` `diffScans` (2026-12-27) | yes: `research-modules.test.js` (gated) |
 
-The top of the iceberg represents our core autonomous DAST and perimeter suite, running with zero dependencies and production-safe guards:
+**What these results are and are not.**
 
-| Category | Validated Capability | Core Engine / Module |
-|---|---|---|
-| **Perimeter & DNS** | Wildcard DNS isolation, SPF/DMARC/CAA hygiene, CT-log subdomain harvesting | `perimeter.js`, `subdomainDiscovery.js` |
-| **Transport & SSL** | TLS cipher suites, SNI routing, SAN discovery, expiration tracking | `tlsAuditor.js` |
-| **HTTP Hardening** | Verb tampering (TRACE/OPTIONS), CORS misconfig, Host/X-Forwarded poisoning | `headersAuditor.js` |
-| **Service Discovery** | Non-destructive TCP banner grabbing (SSH, MySQL, Redis, DirectAdmin) | `bannerGrabber.js` |
-| **Client-Side SPA** | SPA route harvesting, dynamic `/api/*` extraction, React/Vue soft-404 detection | `semanticRouter.js`, `endpointHarvester.js` |
-| **XSS & DOM Taint** | Safe mathematical delimiter canaries (`__gbcanary_...`) with zero false positives | `canaryAuditor.js`, `domAuditor.js` |
-| **Access Control** | Unauthenticated mutation auditing, BOLA/IDOR permission boundary matrix | `authMatrixAuditor.js`, `dualSessionAuditor.js` |
-| **Business Logic** | Negative quantity underflow, client-controlled price tampering, coupon race stacking | `businessLogicAuditor.js` |
-| **Authentication** | JWT expiration, algorithm confusion (`none`), RSA $\to$ HMAC HS256 key downgrade | `jwtAuditor.js`, `jwtKeyConfusionAuditor.js` |
-| **OAuth & Identity** | OAuth 2.0 PKCE downgrade, open redirect URI boundaries, state tampering | `oauthPkceAuditor.js` |
-| **Server-Side Probes** | Statistical timing-differential SQLi, multi-step second-order stored injection | `sqliTimingAuditor.js`, `secondOrderAuditor.js` |
-| **Template & Logic** | Polyglot SSTI (Jinja/Twig/Smarty), Client-side prototype pollution gadgets | `polyglotSstiAuditor.js`, `prototypeGadgetAuditor.js` |
-| **SSRF & Callbacks** | Out-Of-Band (OAST) callbacks, Cloud Metadata traversal (IMDSv2, K8s, GCP) | `oastAuditor.js`, `cloudMetadataAuditor.js` |
-| **Protocols & Cache** | HTTP Request Smuggling (CL.TE/TE.CL), Web Cache Deception, CSWSH Hijacking | `httpSmugglingAuditor.js`, `webCacheAuditor.js`, `cswshAuditor.js` |
-| **API & Cloud** | GraphQL batching DoS / introspection, OpenAPI contract schema fuzzing | `graphqlAuditor.js`, `openapiFuzzer.js`, `subdomainTakeoverAuditor.js` |
-| **Proof & Compliance** | Photographic visual proof capture, SOC 2 Type II & ISO 27001 mapping | `visualProof.js`, `complianceMapper.js` |
+- A finding is a lead with evidence, not a confirmed vulnerability. Confirm it before reporting it.
+- There is no measured false-positive rate yet. Building a labelled test corpus is on the roadmap (H3).
+- An attack chain is a hypothesis built from other findings. It is never a finding by itself.
+- Subdomain discovery finds what certificate logs and the methods above reveal; it is not complete enumeration.
+- Suggested `curl` commands and patches are starting points. Review and test them before use.
+- A grade reflects the checks that ran. A high grade is not a statement that the target is secure.
 
----
+## Part 3. Roadmap
 
-### 🌊 Below the Surface: The Open Security Research Frontier
+Grouped by domain. "Planned" items are proposals, not features. Items that overlap with what already exists
+(BOLA, SSRF, JWT, SQLi, smuggling, business logic) are not listed again.
 
-Ghost Browser is designed as an open-source **force multiplier for red teamers, penetration testers, bug bounty hunters, and AppSec engineers**. 
+### Priority order
 
-Every offensive practitioner knows the frustration of spending 20 hours clicking buttons, enumerating subdomains, and writing repetitive boilerplate reports. Ghost Browser automates the repetitive reconnaissance and perimeter grind so researchers can focus their creative expertise on high-impact, complex logic flaws and earn higher bug bounties.
+| Priority | Work |
+|---|---|
+| P0 | Self-protection (domain I), agent and prompt-injection testing (A), session and token lifecycle (B), SSRF and local network access (C), secret exposure |
+| P1 | Memory and retrieval poisoning, agent-to-agent trust, supply-chain integrity, container isolation, attack-chain correlation, evidence integrity and timelines |
+| P2 | WebAssembly and WebTransport, model-workload isolation, cryptographic lifecycle, recovery verification |
 
-We invite security researchers, tool authors, and community contributors to collaborate on these next-generation research frontiers:
+### A. AI agents as a target
+Indirect prompt injection; tool privilege escalation; unauthorised purchases, account changes or exports by an
+agent; persistent memory poisoning; one agent steering another; agents impersonating users; harmless-looking
+steps chained into a harmful outcome; context and secret exfiltration through a model; goal hijacking.
+A prompt-injection finding counts as high severity only when it is shown to cause a privileged action.
+*Status:* probes and judge for an app's own AI feature done (`promptInjectionAuditor.js`); the agent places the
+probes. Ghost Browser's own resistance is covered in Part 1 (S7, S8).
 
-1. **Stateful WebSocket Binary Frame Fuzzing (`CWE-1385`)**:
-   - *Goal:* Mutate real-time binary payloads (Protobuf, MessagePack, custom framing) across active WebSocket sessions.
-2. **AI Agent Prompt Injection & Tool Jailbreaks (`OWASP LLM01 / LLM02`)**:
-   - *Goal:* Test AI-driven user interfaces for indirect prompt injection, tool calling privilege escalation, and system prompt leakage.
-3. **WebAuthn, FIDO2 & Passkey Attestation Bypass**:
-   - *Goal:* Audit WebAuthn registration and authentication flows for missing origin checks, challenge reuse, or RP ID spoofing.
-4. **SAML 2.0 XML Signature Wrapping (`XSW`)**:
-   - *Goal:* Probing enterprise SSO portals for XML entity expansion and assertion signature wrapping vulnerabilities.
-5. **eBPF-Powered Kernel-Level Network & Memory Taint Tracing**:
-   - *Goal:* Deep container inspection to monitor kernel syscalls and memory taint tracking during local containerized target runs.
-6. **Mobile App Deep Link & Intent Scheme Injection**:
-   - *Goal:* Audit custom URL schemes (`myapp://...`) and Android App Links / Universal Links for parameter injection and account takeover.
-7. **Dynamic Multi-Step WAF Bypass & Payload Mutation**:
-   - *Goal:* Genetic algorithm-based payload mutation to systematically evade Cloudflare, AWS WAF, and ModSecurity rule sets.
-8. **GraphQL WebSocket Subscription Stream Injection**:
-   - *Goal:* Test persistent GraphQL subscriptions for resource exhaustion and unauthenticated event eavesdropping.
-9. **HTTP/2 & gRPC Multiplexing Desynchronization**:
-   - *Goal:* Rapid-reset stream flooding (CVE-2023-44487 style) and gRPC header desync detection.
-10. **Client-Side Storage & Token Cryptographic Tampering**:
-    - *Goal:* Automated entropy analysis and session replay validation across encrypted IndexedDB and Web Crypto API stores.
+### B. Identity, authentication and sessions
+Session fixation and rotation; refresh-token reuse and revocation; passkey registration, recovery and removal;
+MFA fatigue and recovery downgrade; device-trust transfer; credentials leaking across origins; cookie
+partitioning and SameSite boundaries; OAuth/OIDC issuer, audience, nonce and token substitution; admin sessions
+surviving logout or role removal; session-reuse indicators.
+*Status:* cookie isolation (27) and OAuth/OIDC configuration (28) done; session invalidation after a password change
+was already covered by `sessionProbe.js`.
 
----
+### C. Browser and endpoint
+Extension permissions; process isolation; clipboard leakage; download and file-type deception; profile
+isolation; local-network access from web pages; DNS rebinding; WebRTC address disclosure; service-worker
+persistence; exposed debugging and automation endpoints.
 
-### 🤝 How to Collaborate & Contribute
+### D. Infrastructure
+Kubernetes RBAC escalation; container isolation; secret exposure; CI/CD and build provenance; IaC
+misconfiguration; backup and snapshot exposure; runtime configuration drift.
 
-Whether you're an AppSec engineer, red team operator, bug bounty hunter, or open-source developer:
-1. **Explore the Iceberg**: Check out our research frontiers above or propose new ideas in [GitHub Issues](https://github.com/Wvdstoep/ghost-browser/issues).
-2. **Follow the Non-Destructive Design Pattern**: All security tools in Ghost Browser must be non-destructive, safe for production environments, and emit reproducible `curl` PoCs and patch recommendations.
-3. **Submit a Pull Request**: Check out `src/recon/` for examples of existing modules and unit test conventions.
+### E. Modern web protocols
+WebAssembly boundaries; WebTransport and WebRTC signalling authorisation; Server-Sent Events leakage; cache
+isolation between users; CDN origin trust; parser differentials between proxies and servers; API version
+downgrade; upload-pipeline handling; COOP/COEP/CORP, Permissions-Policy and CSP interaction.
+
+### F. Data and cryptography
+Key lifecycle; weak randomness; data kept after deletion or logout; cross-tenant leakage; database
+permissions; weak algorithms and certificate handling; backup encryption.
+
+### G. AI infrastructure
+Model and adapter supply chain; training-data poisoning; retrieval and vector-store authorisation; inference
+endpoint authentication; artifact integrity and unsafe serialisation; inference cost abuse; private data in
+model output; sandbox boundaries for model-generated commands.
+
+### H. Detection and response
+H1 attack-chain correlation (combining individually minor weaknesses into one path); H2 regression detection
+between scans; H3 a labelled corpus for measuring false positives; evidence collection and timelines;
+containment recommendations; recovery verification.
+*Status:* H1 and H2 done (`attackChains.js`, `diffScans`); evidence is hash-recorded in the audit log (S20).
+H3 and the rest are open.
+
+### I. Self-protection (open items)
+Done on 2026-12-27: S3, S4, S7, S8, S10, S11 and S15 to S20 above. Still open: exporting the audit log's latest
+hash outside the volume (so a rewrite of the whole chain is detectable); keeping credentials out of model
+prompts and logs, checked by test; integrity of imported role packs; destruction of temporary profiles and
+credentials when a session ends; a console page for the audit log.
+
+### The foundation under all of it
+One scope and authorisation policy enforced where requests are made; read-only by default with approval for
+state-changing tests; evidence that is redacted and tamper-evident; regression testing between runs;
+independent validation before a finding is called confirmed.
+
+## How to contribute
+
+1. Pick an item above or propose one in [GitHub Issues](https://github.com/Wvdstoep/ghost-browser/issues).
+2. Keep probes non-destructive and inside the scope guard (`src/recon/scope.js`).
+3. Add unit tests in `__tests__/` with the module. Untested modules are listed as untested.
+4. Open a pull request.
 
 ## On the phone: range scan, evidence inbox and responsible disclosure
 

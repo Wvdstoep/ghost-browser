@@ -2026,7 +2026,7 @@ app.post('/v1/recon/scan', authed, async (req, res) => {
     audit(req, 'recon.scan', { target, detail: { evidence: auditLog.evidenceHash(result) } });
     // Automatically ingest findings into the persistent Living App Map
     if (recon.ingestAuditData) {
-      recon.ingestAuditData(target, result);
+      recon.ingestAuditData(target, result, { source: 'perimeter' });
     }
     res.json(result);
   } catch (err) {
@@ -2057,7 +2057,7 @@ app.post('/v1/recon/app-map', authed, (req, res) => {
     if (title) map.title = title;
 
     if (auditData) {
-      map = recon.ingestAuditData(target, auditData);
+      map = recon.ingestAuditData(target, auditData, { source: String((req.body || {}).source || 'manual').slice(0, 40) });
     } else {
       map = recon.saveTargetWorkspace(map);
     }

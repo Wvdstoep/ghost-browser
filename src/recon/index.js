@@ -115,5 +115,13 @@ module.exports = {
   ...sensitiveFiles,
   ...bannerGrabber,
   ...visualProof,
-  ...tlsAuditor
+  ...tlsAuditor,
+  // 2026-12-27 research roadmap: exported by explicit name, never spread (their own names are generic)
+  correlateAttackChains: require('./attackChains').correlate,
+  auditOidcDiscovery: require('./oidcAuditor').auditOidcDiscovery,
+  evaluateOidcConfig: require('./oidcAuditor').evaluateConfig,
+  auditCookieIsolation: require('./cookieIsolationAuditor').auditCookieIsolation,
+  evaluateSetCookies: require('./cookieIsolationAuditor').evaluateSetCookies,
+  buildPromptInjectionProbes: require('./promptInjectionAuditor').buildProbes,
+  evaluatePromptInjection: require('./promptInjectionAuditor').evaluate,
 };

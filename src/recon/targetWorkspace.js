@@ -117,7 +117,36 @@ function saveTargetWorkspace(workspace) {
 /**
  * Ingests discoveries from a recon audit run and updates the living app map
  */
-function ingestAuditData(targetUrl, auditResult = {}) {
+/*
+ * EVERY TOOL'S FINDINGS, KEPT TOGETHER (security research roadmap H1/H2, 2026-12-27).
+ *
+ * `findings` is replaced by whatever the latest tool returned, so a target's record only ever showed one tool's
+ * view, and nothing could combine a weakness found by one module with one found by another. `allFindings` keeps
+ * every finding ever reported for the target, merged by fingerprint, with where it came from and when it was first
+ * and last seen. Each history entry now also keeps its source and the fingerprints it found, so two runs of the
+ * SAME source can be compared (diffScans): what is new, what was fixed, what came back.
+ */
+const crypto = require('crypto');
+const MAX_ALL = 500, MAX_PRINTS = 300;
+function fingerprint(f) {
+  if (!f || typeof f !== 'object') return '';
+  const t = String(f.title || f.name || '').toLowerCase().replace(/\s+/g, ' ').replace(/\d{2,}/g, '#').trim();
+  const where = String(f.cookie || f.endpoint || f.url || f.path || f.parameter || f.host || '').toLowerCase();
+  return crypto.createHash('sha1').update(`${String(f.key || f.id || '').toLowerCase()}|${String(f.cwe || '').toUpperCase()}|${t}|${where}`).digest('hex').slice(0, 16);
+}
+function mergeFindings(ws, findings, source, now) {
+  ws.allFindings = Array.isArray(ws.allFindings) ? ws.allFindings : [];
+  const byPrint = new Map(ws.allFindings.map((e) => [e.fingerprint, e]));
+  for (const f of findings) {
+    const fp = fingerprint(f); if (!fp) continue;
+    const e = byPrint.get(fp);
+    if (e) { e.finding = f; e.lastSeen = now; e.seenCount = (e.seenCount || 1) + 1; e.source = source || e.source; }
+    else { const n = { fingerprint: fp, finding: f, source: source || 'unknown', firstSeen: now, lastSeen: now, seenCount: 1 }; ws.allFindings.push(n); byPrint.set(fp, n); }
+  }
+  if (ws.allFindings.length > MAX_ALL) ws.allFindings = ws.allFindings.sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))).slice(0, MAX_ALL);
+}
+
+function ingestAuditData(targetUrl, auditResult = {}, { source = 'unknown' } = {}) {
   const ws = getTargetWorkspace(targetUrl) || {
     targetUrl: targetUrl.startsWith('http') ? targetUrl : `https://${normalizeDomain(targetUrl)}`,
     apexDomain: normalizeDomain(targetUrl)
@@ -219,6 +248,7 @@ function ingestAuditData(targetUrl, auditResult = {}) {
   // 6. Update Scorecards & Findings
   if (Array.isArray(auditResult.findings)) {
     ws.findings = auditResult.findings;
+    mergeFindings(ws, auditResult.findings, source, now);
   }
 
   if (auditResult.scores) {
@@ -246,6 +276,8 @@ function ingestAuditData(targetUrl, auditResult = {}) {
   ws.history = ws.history || [];
   ws.history.unshift({
     timestamp: now,
+    source,
+    ...(Array.isArray(auditResult.findings) ? { fingerprints: auditResult.findings.map(fingerprint).filter(Boolean).slice(0, MAX_PRINTS) } : {}),
     scores: ws.scores,
     findingsCount: ws.findings.length,
     subdomainCount: ws.subdomains.length,
@@ -360,7 +392,46 @@ function listTargetWorkspaces() {
   return targets;
 }
 
+/**
+ * Compare the two latest runs of one source for a target (roadmap H2). A finding is
+ *   new         in the latest run, not in the one before
+ *   regressed   new, but seen in an earlier run of that source (it was fixed and came back)
+ *   fixed       in the run before, not in the latest
+ *   persisting  in both
+ * → { source, latest, previous, new, regressed, fixed, persisting } (findings resolved from allFindings) or { error }
+ */
+function diffScans(targetUrl, { source = '' } = {}) {
+  const ws = getTargetWorkspace(targetUrl);
+  if (!ws || !Array.isArray(ws.history)) return { error: 'no runs recorded for this target' };
+  const runs = ws.history.filter((h) => Array.isArray(h.fingerprints) && (!source || h.source === source));
+  const src = source || (runs[0] && runs[0].source) || '';
+  const same = runs.filter((h) => h.source === src);
+  if (same.length < 2) return { error: `fewer than two recorded runs of source "${src || 'any'}" for this target`, runs: same.length };
+  const [latest, previous, ...older] = same;
+  const L = new Set(latest.fingerprints), P = new Set(previous.fingerprints), O = new Set(older.flatMap((h) => h.fingerprints));
+  const all = new Map((ws.allFindings || []).map((e) => [e.fingerprint, e.finding]));
+  const show = (fps) => fps.map((fp) => ({ fingerprint: fp, ...(all.get(fp) ? { title: all.get(fp).title || all.get(fp).key, severity: all.get(fp).severity } : {}) }));
+  const added = [...L].filter((x) => !P.has(x));
+  return {
+    source: src, latest: latest.timestamp, previous: previous.timestamp,
+    new: show(added.filter((x) => !O.has(x))), regressed: show(added.filter((x) => O.has(x))),
+    fixed: show([...P].filter((x) => !L.has(x))), persisting: show([...L].filter((x) => P.has(x))),
+  };
+}
+
+/** Attack chains over every finding kept for a target and seen in the last `days` (roadmap H1). */
+function correlateTarget(targetUrl, { days = 30 } = {}) {
+  const ws = getTargetWorkspace(targetUrl);
+  if (!ws) return { error: 'not a domain or URL' };
+  const since = Date.now() - days * 24 * 3600 * 1000;
+  const fresh = (ws.allFindings || []).filter((e) => Date.parse(e.lastSeen) >= since).map((e) => e.finding);
+  return { target: ws.domain || targetUrl, findingsConsidered: fresh.length, ...require('./attackChains').correlate(fresh) };
+}
+
 module.exports = {
+  fingerprint,
+  diffScans,
+  correlateTarget,
   getTargetWorkspace,
   saveTargetWorkspace,
   deleteTargetWorkspace,

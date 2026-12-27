@@ -303,6 +303,42 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       return ctx.recon.auditCrossSiteWebSocketHijacking(resolvedTarget, { endpoints: endpoints || discovered?.websocketEndpoints });
     }, { repeatable: true });
 
+  // ── 2026-12-27 research roadmap: correlation, regressions, identity provider, cookies, AI features ──
+  R('gb_attack_chains', 'ATTACK-CHAIN CORRELATION: reads every finding kept for a target (all tools, last 30 days) and names where weaknesses COMBINE into something worse (session theft via script injection + readable cookie, takeover via dangling subdomain + parent-domain cookies, OAuth token theft, SSRF to cloud credentials, a hijackable AI agent, ...). Each chain lists the findings it rests on and the steps that would confirm it. A chain is a hypothesis: validate it before reporting.',
+    obj({ target: { type: 'string', description: 'target domain or URL' }, days: { type: 'number', description: 'how recent a finding must be (default 30)' } }, ['target']),
+    async ({ target, days }) => ctx.recon.correlateTarget(target, { days: days || 30 }), { repeatable: true });
+
+  R('gb_scan_diff', 'REGRESSION CHECK: compares the two latest runs of ONE source (a tool name, or "perimeter") for a target: what is new, what was fixed, what came BACK after being fixed (regressed), what persists.',
+    obj({ target: { type: 'string' }, source: { type: 'string', description: 'tool name such as gb_audit_auth_matrix, or "perimeter"; default: the latest run\'s source' } }, ['target']),
+    async ({ target, source }) => ctx.recon.diffScans(target, { source: source || '' }), { repeatable: true });
+
+  R('gb_audit_oidc', 'OAUTH / OPENID CONNECT CONFIGURATION AUDIT: reads the public discovery documents (/.well-known/openid-configuration, /.well-known/oauth-authorization-server) and judges them: issuer mismatch, non-HTTPS endpoints, implicit flow, missing or "plain" PKCE, unsigned ID tokens (alg none), password grant, open client registration. One GET per document, no redirects followed.',
+    obj({ target: { type: 'string', description: 'identity provider origin or domain' } }, ['target']),
+    async ({ target }) => {
+      const res = await ctx.recon.auditOidcDiscovery(target);
+      if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_oidc' });
+      return res;
+    }, { repeatable: true });
+
+  R('gb_audit_cookie_isolation', 'COOKIE ISOLATION AUDIT: one GET of a page; judges where each Set-Cookie goes: shared with every subdomain (Domain= broader than the host), SameSite=None (and without Secure), session cookies readable by scripts, missing __Host- prefix, sessions that live for months. Feeds the attack-chain correlation.',
+    obj({ target: { type: 'string', description: 'page URL (a sign-in page sets the interesting cookies)' } }, ['target']),
+    async ({ target }) => {
+      const res = await ctx.recon.auditCookieIsolation(target);
+      if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_cookie_isolation' });
+      return res;
+    }, { repeatable: true });
+
+  R('gb_prompt_injection_probes', 'PROMPT-INJECTION TEST TEXTS for an in-scope app\'s OWN AI feature (chatbot, AI summary, agent): returns probes with unique canaries and where to place each (chat input, a document or field the AI reads, hidden text). Place them in the app yourself (an app in the recon scope only), then judge each answer with gb_prompt_injection_judge. Nothing is sent by this tool.',
+    obj({}), async () => ({ probes: require('../recon/promptInjectionAuditor').buildProbes(), rule: 'High severity only when a privileged action follows from the injection; following without impact is reported as such.' }), { repeatable: true });
+
+  R('gb_prompt_injection_judge', 'JUDGE ONE PROMPT-INJECTION PROBE: give the probe (from gb_prompt_injection_probes), the AI\'s answer, and any actions the app performed as a result (from its own log or screen). Returns followed / leaked-context / resisted with a finding. Record the finding for the target with target set.',
+    obj({ probe: { type: 'object' }, response: { type: 'string' }, actions: { type: 'array', items: { type: 'object' } }, target: { type: 'string', description: 'the app, to keep the finding with its other findings' } }, ['probe', 'response']),
+    async ({ probe, response, actions, target }) => {
+      const r = require('../recon/promptInjectionAuditor').evaluate(probe, response, actions || []);
+      if (target && r.finding && ctx.recon.ingestAuditData) ctx.recon.ingestAuditData(target, { findings: [r.finding] }, { source: 'gb_prompt_injection' });
+      return r;
+    });
+
   R('gb_audit_dependency_confusion', 'DEPENDENCY CONFUSION & INTERNAL NAMESPACE SQUATTING AUDIT (CWE-427): scans package.json and .npmrc for internal dependencies and resolves against public registry.npmjs.org to ensure no private packages are unclaimed publicly.',
     obj({ projectDir: { type: 'string', description: 'optional directory path of the project to analyze (defaults to workspace)' } }),
     async ({ projectDir }) => {
@@ -423,7 +459,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = targetUrl || url || target;
       if (!ctx.recon || !ctx.recon.auditCanaryReflections) return { error: 'auditCanaryReflections not wired in context' };
       const res = await ctx.recon.auditCanaryReflections(profile || 'default', tgt);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_canary_reflection' });
       return res;
     }, { repeatable: true });
 
@@ -433,7 +469,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = targetUrl || url || target;
       if (!ctx.recon || !ctx.recon.auditSemanticSurface) return { error: 'auditSemanticSurface not wired in context' };
       const res = await ctx.recon.auditSemanticSurface(profile || 'default', tgt);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_semantic_surface' });
       return res;
     }, { repeatable: true });
 
@@ -442,7 +478,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     async ({ targetUrl, url, target, endpoints }) => {
       const tgt = targetUrl || url || target;
       const res = await ctx.recon.auditAuthMatrix(tgt, { endpoints });
-      if (ctx.recon && ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon && ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_auth_matrix' });
       return res;
     }, { repeatable: true });
 
@@ -452,7 +488,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = targetUrl || url || target;
       if (!ctx.recon || !ctx.recon.auditBusinessLogic) return { error: 'auditBusinessLogic not wired in context' };
       const res = await ctx.recon.auditBusinessLogic(tgt, { endpoints });
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_business_logic' });
       return res;
     }, { repeatable: true });
 
@@ -472,7 +508,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = domain || target || url;
       if (!ctx.recon || !ctx.recon.auditPassiveSubdomains) return { error: 'auditPassiveSubdomains not wired in context' };
       const res = await ctx.recon.auditPassiveSubdomains(tgt);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_subdomains' });
       return res;
     }, { repeatable: true });
 
@@ -482,7 +518,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = targetUrl || url || target;
       if (!ctx.recon || !ctx.recon.auditTechStack) return { error: 'auditTechStack not wired in context' };
       const res = await ctx.recon.auditTechStack(tgt);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_tech_stack' });
       return res;
     }, { repeatable: true });
 
@@ -492,7 +528,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = targetUrl || url || target;
       if (!ctx.recon || !ctx.recon.auditSensitivePaths) return { error: 'auditSensitivePaths not wired in context' };
       const res = await ctx.recon.auditSensitivePaths(tgt);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_sensitive_paths' });
       return res;
     }, { repeatable: true });
 
@@ -502,7 +538,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = host || target;
       if (!ctx.recon || !ctx.recon.auditServiceBanners) return { error: 'auditServiceBanners not wired in context' };
       const res = await ctx.recon.auditServiceBanners(tgt, openPorts);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, { services: res.banners || res.services || [] });
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, { services: res.banners || res.services || [] }, { source: 'gb_audit_service_banners' });
       return res;
     }, { repeatable: true });
 
@@ -519,7 +555,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = host || target;
       if (!ctx.recon || !ctx.recon.auditTlsHealth) return { error: 'auditTlsHealth not wired in context' };
       const res = await ctx.recon.auditTlsHealth(tgt, port || 443);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, { perimeter: { tlsGrade: res.grade, tlsProtocol: res.negotiatedProtocol, tlsCipher: res.cipher } });
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, { perimeter: { tlsGrade: res.grade, tlsProtocol: res.negotiatedProtocol, tlsCipher: res.cipher } }, { source: 'gb_audit_tls_health' });
       return res;
     }, { repeatable: true });
 
@@ -529,7 +565,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       const tgt = targetUrl || url || target;
       if (!ctx.recon || !ctx.recon.auditHttpHeaders) return { error: 'auditHttpHeaders not wired in context' };
       const res = await ctx.recon.auditHttpHeaders(tgt);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(tgt, res, { source: 'gb_audit_http_headers' });
       return res;
     }, { repeatable: true });
 
@@ -539,7 +575,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       if (!ctx.recon || !ctx.recon.auditTarget) return { error: 'recon engine not wired in context' };
       const raw = await ctx.recon.auditTarget(target);
       if (!raw || typeof raw !== 'object') return raw;
-      if (ctx.recon && ctx.recon.ingestAuditData) ctx.recon.ingestAuditData(target, raw);
+      if (ctx.recon && ctx.recon.ingestAuditData) ctx.recon.ingestAuditData(target, raw, { source: 'gb_recon' });
       return {
         target: raw.target,
         url: raw.url,
@@ -583,7 +619,7 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     async ({ target }) => {
       if (!ctx.recon || !ctx.recon.runRedteamAudit) return { error: 'red team probe engine not wired in context' };
       const res = await ctx.recon.runRedteamAudit(target);
-      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(target, res);
+      if (ctx.recon.ingestAuditData && res) ctx.recon.ingestAuditData(target, res, { source: 'gb_redteam_probe' });
       return res;
     }, { repeatable: true });
 

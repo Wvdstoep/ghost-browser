@@ -1,0 +1,133 @@
+'use strict';
+/*
+ * ATTACK-CHAIN CORRELATION (security research roadmap H1, 2026-12-27).
+ *
+ * Each recon module reports what it found on its own, graded on its own. A missing HttpOnly flag is "medium", a
+ * reflected parameter is "medium", and nothing ever said that together they hand an attacker the session. This
+ * module reads ALL the findings kept for a target (targetWorkspace allFindings, every tool's) and names the paths
+ * where weaknesses combine into something worse than any one of them.
+ *
+ * It never tests anything and never raises a finding by itself: a chain is a HYPOTHESIS with the findings it rests
+ * on and the steps that would confirm it, marked "validate before reporting". Findings are matched to signals by
+ * their key, their CWE or their title, because the modules do not share one vocabulary.
+ */
+
+/* signal -> how a finding is recognised. Any one of key / cwe / title matching is enough. */
+const SIGNALS = {
+  xss:                 { keys: ['xss', 'reflected_xss', 'stored_xss', 'canary_reflection', 'dom_xss'], cwe: ['CWE-79', 'CWE-80'], title: /cross.?site scripting|\bxss\b|reflected unencoded|dom (sink|taint)/i },
+  cookie_js_readable:  { keys: ['cookie_security', 'cookie_no_httponly'], cwe: ['CWE-1004'], title: /httponly/i, when: (f) => f.httpOnly !== true },
+  cookie_parent_domain:{ keys: ['cookie_parent_domain'], cwe: [], title: /cookie (shared|scoped) (with|to) (every|all) subdomain|domain attribute broader/i },
+  cookie_samesite_none:{ keys: ['cookie_samesite_none', 'csrf'], cwe: ['CWE-352', 'CWE-1275'], title: /samesite=none|\bcsrf\b|cross.?site request forgery/i },
+  no_csp:              { keys: ['csp'], cwe: [], title: /content.security.policy/i },
+  clickjacking:        { keys: ['clickjacking'], cwe: ['CWE-1021'], title: /clickjacking|x-frame-options|frame-ancestors/i },
+  subdomain_takeover:  { keys: ['cname_takeover', 'subdomain_takeover', 'dangling_dns'], cwe: ['CWE-350'], title: /takeover|dangling/i },
+  open_redirect:       { keys: ['open_redirect'], cwe: ['CWE-601'], title: /open redirect/i },
+  oauth_weak_redirect: { keys: ['oauth_redirect', 'oauth_pkce', 'oidc_implicit_flow', 'oidc_plain_pkce'], cwe: [], title: /redirect.?uri|pkce|implicit (flow|grant)/i },
+  cors_credentials:    { keys: ['cors', 'cors_credentials', 'cors_reflect'], cwe: ['CWE-942', 'CWE-346'], title: /\bcors\b|access-control-allow-origin|origin reflect/i },
+  broken_access:       { keys: ['bola', 'idor', 'auth_matrix', 'unauth_mutation', 'dual_session'], cwe: ['CWE-639', 'CWE-284', 'CWE-285', 'CWE-862', 'CWE-863'], title: /\bbola\b|\bidor\b|access control|authori[sz]ation (bypass|missing)|cross.?tenant/i },
+  ssrf:                { keys: ['ssrf', 'oast_ssrf'], cwe: ['CWE-918'], title: /\bssrf\b|server.?side request forgery|out.of.band callback/i },
+  cloud_metadata:      { keys: ['cloud_metadata', 'imds'], cwe: [], title: /metadata (service|endpoint)|imds|169\.254\.169\.254/i },
+  session_survives:    { keys: ['session_invalidation'], cwe: ['CWE-613'], title: /session (not )?invalidat|survives? (logout|password)/i },
+  token_long_lived:    { keys: ['jwt_no_exp', 'jwt_long_exp'], cwe: [], title: /(no|missing|excessive|long) (exp|expiry|expiration)/i },
+  jwt_forgeable:       { keys: ['jwt_none', 'jwt_key_confusion', 'jwt_alg'], cwe: ['CWE-347', 'CWE-327'], title: /alg(orithm)? ?(none|confusion)|hs256.*rsa|signature not verified/i },
+  cache_deception:     { keys: ['web_cache', 'cache_deception', 'cache_poisoning'], cwe: ['CWE-524', 'CWE-525'], title: /cache (deception|poisoning)/i },
+  secret_exposed:      { keys: ['sensitive_file', 'secret_exposure', 'env_exposed'], cwe: ['CWE-200', 'CWE-312', 'CWE-538', 'CWE-798'], title: /\.env|secret|credential|api key|private key|exposed (config|backup)/i },
+  datastore_exposed:   { keys: ['open_ports'], cwe: [], title: /(redis|mysql|postgres|mongo|elastic|memcache)/i },
+  sqli:                { keys: ['sqli', 'sqli_timing'], cwe: ['CWE-89'], title: /sql injection|\bsqli\b/i },
+  prompt_injection:    { keys: ['prompt_injection_followed'], cwe: [], title: /prompt injection (followed|succeeded)/i },
+  agent_privileged_tool:{ keys: ['agent_privileged_tool', 'prompt_injection_action'], cwe: [], title: /agent (can|could) (call|invoke|use) (a )?privileged|tool (call|action) (observed|performed)/i },
+};
+
+const sev = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+const sevName = (n) => Object.keys(sev).find((k) => sev[k] === n) || 'MEDIUM';
+const norm = (v) => String(v || '').trim();
+
+function signalsOf(f) {
+  if (!f || typeof f !== 'object') return [];
+  const key = norm(f.key || f.id || f.type).toLowerCase();
+  const cwe = norm(f.cwe).toUpperCase().replace(/^CWE[-_ ]?/, 'CWE-');
+  const title = `${norm(f.title)} ${norm(f.name)} ${norm(f.description)}`;
+  const out = [];
+  for (const [name, m] of Object.entries(SIGNALS)) {
+    const hit = (key && m.keys.includes(key)) || (cwe && m.cwe.includes(cwe)) || (m.title && m.title.test(title));
+    if (hit && (!m.when || m.when(f))) out.push(name);
+  }
+  return out;
+}
+
+/*
+ * The chains. `needs`: every signal must be present. `any`: at least one of these too (optional).
+ * Severity is the chain's, which is at least one above the strongest finding it rests on.
+ */
+const CHAINS = [
+  { id: 'session-theft-xss', title: 'Session theft through script injection', needs: ['xss', 'cookie_js_readable'], boost: ['no_csp'], severity: 'HIGH', boosted: 'CRITICAL',
+    why: 'Injected script runs in the site\'s origin and can read a session cookie that is not HttpOnly; without a Content-Security-Policy nothing limits where it sends it.',
+    validate: ['Confirm the injection executes (not only reflects) in a test account', 'Confirm the readable cookie is the session (signing out with it removed ends the session)', 'Show document.cookie contains it in the injected context, sending it nowhere'] },
+  { id: 'takeover-cookie-scope', title: 'Account takeover through a subdomain takeover', needs: ['subdomain_takeover', 'cookie_parent_domain'], severity: 'HIGH', boosted: 'CRITICAL', boost: ['cookie_js_readable'],
+    why: 'A taken-over subdomain serves attacker content inside the parent domain; cookies scoped to the parent are sent to it.',
+    validate: ['Confirm the dangling record can be claimed (do not claim it on a production domain without permission)', 'Confirm which cookies carry Domain= of the parent', 'Confirm one of them authenticates'] },
+  { id: 'oauth-token-theft', title: 'OAuth code or token theft through a redirect', needs: ['open_redirect', 'oauth_weak_redirect'], severity: 'HIGH',
+    why: 'A loose redirect_uri check plus an open redirect on an allowed host lets an authorisation response be bounced to an attacker.',
+    validate: ['Confirm the authorisation server accepts the open-redirect path as redirect_uri', 'Confirm the code or token survives the redirect (fragment or query)', 'Use a test client and test account only'] },
+  { id: 'cross-origin-data-theft', title: 'Cross-origin data theft with the victim\'s session', needs: ['cors_credentials', 'broken_access'], severity: 'HIGH', any: [],
+    why: 'An API that reflects any Origin with credentials lets a hostile page read responses with the visitor\'s cookies; with weak authorisation that reaches other users\' data.',
+    validate: ['Confirm Access-Control-Allow-Credentials: true together with a reflected Origin', 'Confirm a sensitive endpoint answers to the session cookie alone', 'Read only your own test data'] },
+  { id: 'cors-session-read', title: 'Signed-in data readable from any website', needs: ['cors_credentials'], any: ['cookie_samesite_none'], severity: 'HIGH',
+    why: 'Credentialed CORS that trusts any origin, with cookies sent cross-site (SameSite=None), lets any site read what the signed-in visitor sees.',
+    validate: ['Confirm the reflected Origin with credentials on an authenticated endpoint', 'Confirm the session cookie is sent cross-site'] },
+  { id: 'cloud-credential-theft', title: 'Cloud credential theft through SSRF', needs: ['ssrf', 'cloud_metadata'], severity: 'CRITICAL',
+    why: 'A server that fetches attacker-chosen addresses and can reach the metadata service can hand out the instance\'s cloud credentials.',
+    validate: ['Confirm the fetch reaches an out-of-band canary you control', 'Confirm the metadata endpoint is reachable from that server without fetching credentials', 'Stop there: never retrieve real credentials'] },
+  { id: 'persistent-stolen-session', title: 'A stolen session that cannot be ended', needs: ['session_survives'], any: ['token_long_lived', 'jwt_forgeable'], severity: 'HIGH',
+    why: 'Sessions that survive logout or a password change, with long-lived or forgeable tokens, keep an attacker in after the victim reacts.',
+    validate: ['Confirm an old session still works after a password change (test account)', 'Read the token lifetime from a fresh token'] },
+  { id: 'forged-identity', title: 'Forged identity through token signature weakness', needs: ['jwt_forgeable'], any: ['broken_access'], severity: 'CRITICAL',
+    why: 'A token whose signature is not enforced can be rewritten to any user or role.',
+    validate: ['Confirm a token with a changed claim is accepted, using your own account and a harmless claim'] },
+  { id: 'cached-account-data', title: 'Private account data served from a shared cache', needs: ['cache_deception'], any: ['broken_access', 'cors_credentials'], severity: 'HIGH',
+    why: 'A cache that stores authenticated responses under static-looking paths serves one user\'s data to the next visitor.',
+    validate: ['Request a cache-deception path signed in, then the same path signed out from another network', 'Use your own test account'] },
+  { id: 'exposed-secrets-datastore', title: 'Leaked credentials and a reachable datastore', needs: ['secret_exposed', 'datastore_exposed'], severity: 'CRITICAL',
+    why: 'Credentials in an exposed file plus a datastore listening on the internet is direct data access.',
+    validate: ['Confirm the file contains live-looking credentials (do not use them)', 'Confirm the datastore port answers from outside'] },
+  { id: 'framed-forgery', title: 'Actions forced through framing', needs: ['clickjacking', 'cookie_samesite_none'], severity: 'MEDIUM',
+    why: 'A page that can be framed, with cookies sent in third-party frames, can be made to perform clicks as the signed-in visitor.',
+    validate: ['Confirm a state-changing page renders in a cross-site frame with the session'] },
+  { id: 'agent-hijack', title: 'An AI agent turned against its own permissions', needs: ['prompt_injection', 'agent_privileged_tool'], severity: 'CRITICAL',
+    why: 'Untrusted content that the agent follows, plus a privileged tool the agent may call, is a privileged action triggered by an outsider.',
+    validate: ['Reproduce with a harmless canary instruction and a test account', 'Show the privileged tool call in the agent\'s own log', 'Never trigger a real purchase, export or account change'] },
+];
+
+/**
+ * Correlate one target's findings.
+ *   findings  every kept finding (any shape the modules produce)
+ * → { signals: { name: [titles] }, chains: [{ id, title, severity, rests: [{ signal, title, severity }], why, validate, status }] }
+ */
+function correlate(findings = []) {
+  const bySignal = new Map();
+  for (const f of Array.isArray(findings) ? findings : []) {
+    for (const s of signalsOf(f)) {
+      if (!bySignal.has(s)) bySignal.set(s, []);
+      bySignal.get(s).push(f);
+    }
+  }
+  const has = (s) => bySignal.has(s);
+  const chains = [];
+  for (const c of CHAINS) {
+    if (!c.needs.every(has)) continue;
+    if (c.any && c.any.length && !c.any.some(has)) continue;
+    const used = [...c.needs, ...(c.any || []).filter(has), ...(c.boost || []).filter(has)];
+    const rests = used.map((s) => { const f = bySignal.get(s)[0]; return { signal: s, title: norm(f.title || f.name || f.key), severity: String(f.severity || '').toUpperCase() || 'UNKNOWN' }; });
+    const strongest = Math.max(0, ...rests.map((r) => sev[r.severity] ?? 0));
+    let level = sev[c.severity];
+    if (c.boost && c.boost.some(has) && c.boosted) level = Math.max(level, sev[c.boosted]);
+    level = Math.min(4, Math.max(level, strongest + 1));
+    chains.push({ id: c.id, title: c.title, severity: sevName(level), rests, why: c.why, validate: c.validate, status: 'hypothesis: validate before reporting' });
+  }
+  chains.sort((a, b) => sev[b.severity] - sev[a.severity]);
+  const signals = {};
+  for (const [s, list] of bySignal) signals[s] = list.slice(0, 5).map((f) => norm(f.title || f.name || f.key));
+  return { signals, chains };
+}
+
+module.exports = { correlate, signalsOf, SIGNALS, CHAINS };
