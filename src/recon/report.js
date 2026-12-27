@@ -137,6 +137,7 @@ function toChat(r, { prompt = '' } = {}) {
   const ran = r.ran || [], failed = r.failed || [], skipped = r.skipped || [];
   const L = [`### Recon on ${plain(r.target)}`];
   if (r.authed) L.push(`🔓 **Signed in** as the test account${r.profile ? ` (profile "${plain(r.profile, 40)}")` : ''} — the crawl reached pages a visitor never sees.`);
+  else if (r.authedRequested) L.push(`⚠️ **Signed-in run requested, but no active login was found**${r.profile ? ` in profile "${plain(r.profile, 40)}"` : ''} — this crawl ran as a visitor. Open the sign-in browser, log in with the test account, then run again.`);
   L.push(`**${SEV_ORDER.map((s) => `${of(s).length} ${s.toLowerCase()}`).join(' · ')}**`);
   L.push(`${ran.length} checks ran in ${Math.max(1, Math.round((r.durationMs || 0) / 1000))} seconds, without an AI model.`);
   if (r.adaptive && r.adaptive.followed) L.push(`Then ${r.adaptive.followed} deeper probe(s) on endpoints the scan found` + (r.adaptive.newFindings ? ` — ${r.adaptive.newFindings} more finding(s).` : '.'));

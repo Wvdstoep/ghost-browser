@@ -249,7 +249,7 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
   const report = (typeof recon.buildReport === 'function' ? recon.buildReport(key) : null);
   return {
     target: key, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0) + (adaptiveInfo ? adaptiveInfo.newFindings : 0), chains: (chains.chains || []).length,
-    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, authed: !!(epTag && epTag.authed), profile: (epTag && epTag.profile) || null, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
+    ran, failed, skipped: p.skipped, authedAvailable: p.authed, adaptive: adaptiveInfo, authed: !!(epTag && epTag.authed), authedRequested: !!(epTag && epTag.authRequested), profile: (epTag && epTag.profile) || null, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, report,
   };
 }
 function tally(findings) { const t = {}; for (const f of findings) { const s = String(f.severity || 'INFO').toUpperCase(); t[s] = (t[s] || 0) + 1; } return t; }
