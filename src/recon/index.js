@@ -136,4 +136,9 @@ module.exports = {
   auditRefreshTokens: require('./refreshTokenAuditor').auditRefreshTokens,
   auditUploads: require('./uploadAuditor').auditUploads,
   auditDataRetention: require('./dataRetentionAuditor').auditDataRetention,
+  auditCsrf: require('./csrfAuditor').auditCsrf,
+  auditEnumeration: require('./enumerationAuditor').auditEnumeration,
+  auditPasswordReset: require('./passwordResetAuditor').auditPasswordReset,
+  auditPathTraversal: require('./pathTraversalAuditor').auditPathTraversal,
+  auditKnownVulnLibs: require('./knownVulnLibsAuditor').auditKnownVulnLibs,
 };

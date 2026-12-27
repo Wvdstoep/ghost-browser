@@ -438,6 +438,89 @@ const CASES = [
   { module: 'attackChains', label: 'vulnerable', name: 'a stored upload plus a reusable refresh token', run: async () => R('attackChains').correlate([{ key: 'upload_stored_html', title: 'Uploaded SVG served inline' }, { key: 'refresh_token_reusable', title: 'A refresh token still works after it was rotated' }]).chains.some((c) => c.id === 'refresh-token-theft') },
   { module: 'attackChains', label: 'safe', name: 'mass assignment rejected and objects scoped (secure controls only)', run: async () => R('attackChains').correlate([{ key: 'rate_limit_present', title: 'Rate limiting enforced' }, { key: 'csp_no_form_action', title: 'CSP has no form-action', severity: 'INFO' }]).chains.length > 0 },
 
+  // ── csrfAuditor (test account, no-op action) ──
+  ...(() => {
+    const site = (requireToken) => async () => {
+      const b = await serve((req, res, u) => { if (u.pathname !== '/api/prefs' || req.method !== 'POST') { res.statusCode = 404; return res.end(); }
+        const authed = /sid=t1/.test(String(req.headers.cookie || '')); if (!authed) { res.statusCode = 401; return res.end(); }
+        const origin = String(req.headers.origin || ''); const token = req.headers['x-csrf-token'];
+        if (requireToken && (!token || (origin && !origin.startsWith(b)))) { res.statusCode = 403; return res.end('{"error":"bad csrf"}'); }
+        req.resume(); req.on('end', () => res.end('{"ok":true}')); });
+      return findingsOf(await R('csrfAuditor').auditCsrf({ actionUrl: b + '/api/prefs', session: 'sid=t1', body: { theme: 'dark' }, confirmNoOpAction: true })).length > 0;
+    };
+    return [
+      { module: 'csrfAuditor', label: 'vulnerable', name: 'a preference change accepted with no token and any Origin', run: site(false) },
+      { module: 'csrfAuditor', label: 'safe', name: 'the change needs a CSRF token and a same-site Origin', run: site(true) },
+    ];
+  })(),
+
+  // ── enumerationAuditor ──
+  ...(() => {
+    const site = (leak) => async () => {
+      const real = 'tester@example.com';
+      const b = await serve((req, res, u) => { if (u.pathname !== '/api/login' || req.method !== 'POST') { res.statusCode = 404; return res.end(); } let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => {
+        let email = ''; try { email = JSON.parse(body).email; } catch {}
+        res.setHeader('content-type', 'application/json'); res.statusCode = 401;
+        if (leak) res.end(JSON.stringify({ error: email === real ? 'incorrect password' : 'no such user' }));
+        else res.end('{"error":"invalid email or password"}'); }); });
+      return findingsOf(await R('enumerationAuditor').auditEnumeration({ loginUrl: b + '/api/login', existingEmail: real })).length > 0;
+    };
+    return [
+      { module: 'enumerationAuditor', label: 'vulnerable', name: 'login says "no such user" vs "incorrect password"', run: site(true) },
+      { module: 'enumerationAuditor', label: 'safe', name: 'login gives one message for both', run: site(false) },
+    ];
+  })(),
+
+  // ── passwordResetAuditor ──
+  ...(() => {
+    const site = ({ poison, tokenInBody }) => async () => {
+      const b = await serve((req, res, u) => { if (u.pathname !== '/api/reset' || req.method !== 'POST') { res.statusCode = 404; return res.end(); } req.resume(); req.on('end', () => {
+        const host = poison ? (req.headers['x-forwarded-host'] || req.headers.host) : 'app.example.com'; res.setHeader('content-type', 'application/json');
+        if (tokenInBody) return res.end(JSON.stringify({ sent: true, resetLink: 'https://' + host + '/reset?token=' + 'a'.repeat(40) }));
+        res.end(JSON.stringify({ sent: true, link: 'https://' + host + '/reset' })); }); });
+      return findingsOf(await R('passwordResetAuditor').auditPasswordReset({ resetUrl: b + '/api/reset', email: 'tester@example.com' })).length > 0;
+    };
+    return [
+      { module: 'passwordResetAuditor', label: 'vulnerable', name: 'the reset link uses the attacker Host header', run: site({ poison: true }) },
+      { module: 'passwordResetAuditor', label: 'vulnerable', name: 'the reset token is returned in the response', run: site({ poison: false, tokenInBody: true }) },
+      { module: 'passwordResetAuditor', label: 'safe', name: 'a fixed base URL and no token in the response', run: site({ poison: false }) },
+    ];
+  })(),
+
+  // ── pathTraversalAuditor ──
+  ...(() => {
+    const site = (vulnerable) => async () => {
+      const os = require('fs').existsSync('/etc/os-release') ? require('fs').readFileSync('/etc/os-release', 'utf8') : 'ID=testos\nPRETTY_NAME="Test OS"\nVERSION_ID=1';
+      const b = await serve((req, res, u) => {
+        const name = u.searchParams.get('file') || '';
+        if (u.pathname !== '/download') { res.statusCode = 404; return res.end(); }
+        const decoded = (() => { try { return decodeURIComponent(name.replace(/%252f/gi, '%2f')); } catch { return name; } })().replace(/\.\.\.\//g, '../');
+        if (vulnerable && /\.\.\//.test(decoded) && /os-release|hostname/.test(decoded)) return res.end(os);
+        if (/\.\.\//.test(decoded) || name.includes('..')) { res.statusCode = vulnerable ? 404 : 400; return res.end('nope'); }
+        res.end('PDF REPORT CONTENT');
+      });
+      return findingsOf(await R('pathTraversalAuditor').auditPathTraversal({ endpoint: b + '/download?file=report.pdf', param: 'file' })).length > 0;
+    };
+    return [
+      { module: 'pathTraversalAuditor', label: 'vulnerable', name: 'the download endpoint serves /etc/os-release via ../', run: site(true) },
+      { module: 'pathTraversalAuditor', label: 'safe', name: 'the download endpoint rejects ../', run: site(false) },
+    ];
+  })(),
+
+  // ── knownVulnLibsAuditor (a real Chromium page) ──
+  ...(() => {
+    const page = (version) => async () => {
+      const b = await serve((req, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html><body><script>window.jQuery = { fn: { jquery: ' + JSON.stringify(version) + ' } };</script><p>app</p></body></html>'); });
+      const { chromium } = require('playwright'); const browser = await chromium.launch();
+      try { const p = await browser.newPage(); return findingsOf(await R('knownVulnLibsAuditor').auditKnownVulnLibs(p, b + '/')).length > 0; }
+      finally { await browser.close(); }
+    };
+    return [
+      { module: 'knownVulnLibsAuditor', label: 'vulnerable', name: 'jQuery 1.7.2 on the page', run: page('1.7.2') },
+      { module: 'knownVulnLibsAuditor', label: 'safe', name: 'jQuery 3.7.1 on the page', run: page('3.7.1') },
+    ];
+  })(),
+
   // ── attackChains (fixed inputs) ──
   { module: 'attackChains', label: 'vulnerable', name: 'reflected XSS + script-readable session cookie', run: async () => R('attackChains').correlate([{ key: 'canary_reflection', cwe: 'CWE-79', title: 'Reflected unencoded input' }, { key: 'cookie_no_httponly', title: 'Session cookie readable by scripts', httpOnly: false }]).chains.length > 0 },
   { module: 'attackChains', label: 'safe', name: 'posture findings that do not combine', run: async () => R('attackChains').correlate([{ key: 'spf', title: 'SPF missing' }, { key: 'hsts', title: 'Missing HSTS' }, { key: 'csp', title: 'Missing Content-Security-Policy' }]).chains.length > 0 },
@@ -470,6 +553,6 @@ describe('the labelled corpus', () => {
     // the only wrong answers are the KNOWN ones, by name
     expect(rows.filter((r) => r.outcome === 'FP' || r.outcome === 'FN').map((r) => r.id).sort()).toEqual(Object.keys(KNOWN).sort());
     // the measured numbers the security page quotes
-    expect(summary).toMatchObject({ cases: 80, TP: 40, FN: 0, TN: 40, FP: 0 });
+    expect(summary).toMatchObject({ cases: 91, TP: 46, FN: 0, TN: 45, FP: 0 });
   }, 120000);
 });

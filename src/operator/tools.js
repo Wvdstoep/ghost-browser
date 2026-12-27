@@ -386,6 +386,30 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     obj({ deleteUrl: { type: 'string' }, deleteMethod: { type: 'string' }, session: { type: 'string', description: 'the TEST account cookie header, or "Bearer <token>"' }, recordUrls: { type: 'array', items: { type: 'string' } }, fileUrls: { type: 'array', items: { type: 'string' } }, exportUrl: { type: 'string' }, marker: { type: 'string', description: 'a unique text the test account stored, to recognise its data' }, loginUrl: { type: 'string' }, username: { type: 'string' }, password: { type: 'string' }, confirmDeleteTestAccount: { type: 'boolean' }, target: { type: 'string' } }, ['deleteUrl', 'session', 'confirmDeleteTestAccount']),
     async (a) => { const res = await ctx.recon.auditDataRetention(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_data_retention' }); return res; });
 
+  R('gb_audit_csrf', 'CROSS-SITE REQUEST FORGERY (test account, no-op action): with a HARMLESS no-op action the owner names (a setting set to its current value, confirmNoOpAction true), checks whether a state-changing request is accepted without a CSRF token and from a foreign Origin. Nothing is really changed.',
+    obj({ actionUrl: { type: 'string' }, method: { type: 'string' }, session: { type: 'string' }, body: { type: 'object' }, format: { type: 'string', enum: ['json', 'form'] }, confirmNoOpAction: { type: 'boolean' }, target: { type: 'string' } }, ['actionUrl', 'session', 'confirmNoOpAction']),
+    async (a) => { const res = await ctx.recon.auditCsrf(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_csrf' }); return res; });
+
+  R('gb_audit_enumeration', 'ACCOUNT ENUMERATION: asks the login, signup and reset forms once with a TEST address that exists and once with one that does not, and compares status, message and timing. Sends no password and makes no account.',
+    obj({ loginUrl: { type: 'string' }, signupUrl: { type: 'string' }, resetUrl: { type: 'string' }, existingEmail: { type: 'string', description: 'a TEST account that exists' }, field: { type: 'string' }, format: { type: 'string', enum: ['json', 'form'] }, target: { type: 'string' } }, ['existingEmail']),
+    async (a) => { const res = await ctx.recon.auditEnumeration(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, res, { source: 'gb_audit_enumeration' }); return res; }, { repeatable: true });
+
+  R('gb_audit_password_reset', 'PASSWORD-RESET FLOW (test account): triggers the reset for a TEST account with an attacker-shaped Host header and checks for Host-header poisoning of the reset link, a token in the response, and a guessable token (paste the delivered link in deliveredLink to judge the token). Never follows the reset or changes the password.',
+    obj({ resetUrl: { type: 'string' }, email: { type: 'string' }, field: { type: 'string' }, format: { type: 'string', enum: ['json', 'form'] }, deliveredLink: { type: 'string' }, target: { type: 'string' } }, ['resetUrl', 'email']),
+    async (a) => { const res = await ctx.recon.auditPasswordReset(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_password_reset' }); return res; });
+
+  R('gb_audit_path_traversal', 'PATH TRAVERSAL on a download/file endpoint: asks for a harmless marker file (/etc/os-release, /etc/hostname) through several ../ encodings; a hit only counts when the normal request returns a file and the traversal returns the marker. Never requests credential files.',
+    obj({ endpoint: { type: 'string', description: 'a file URL; the last path segment is replaced, or pass param for a query parameter' }, param: { type: 'string' }, target: { type: 'string' } }, ['endpoint']),
+    async (a) => { const res = await ctx.recon.auditPathTraversal(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_path_traversal' }); return res; }, { repeatable: true });
+
+  R('gb_audit_known_libs', 'KNOWN-VULNERABLE CLIENT LIBRARIES: opens the page in a throwaway session, reads the versions of jQuery, AngularJS, Lodash, Bootstrap, Moment and DOMPurify it loaded, and flags versions below a known advisory fix. Informational; the table is short and dated.',
+    obj({ target: { type: 'string' } }, ['target']),
+    async ({ target }) => {
+      const s = await pool.createSession({ owner: 'recon:known-libs', maxConcurrent: 1 });
+      try { const res = await ctx.recon.auditKnownVulnLibs(pool.get(s.sessionId).page, target); if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, { findings: res.findings }, { source: 'gb_audit_known_libs' }); return res; }
+      finally { await pool.close(s.sessionId, 'recon done').catch(() => {}); }
+    }, { repeatable: true });
+
   R('gb_verify_fix', 'RECOVERY VERIFICATION: after a fix, run the same audit tool again, then ask this whether ONE finding (title fragment or fingerprint) is gone in the latest run of that tool: verified-fixed, still-present, came-back, or not-rescanned.',
     obj({ target: { type: 'string' }, finding: { type: 'string' }, source: { type: 'string', description: 'tool name; default: the tool that found it' } }, ['target', 'finding']),
     async ({ target, finding, source }) => ctx.recon.verifyFix(target, { finding, source: source || '' }), { repeatable: true });

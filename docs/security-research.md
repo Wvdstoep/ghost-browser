@@ -27,7 +27,7 @@ All recon tools are for systems you own or are allowed to test. Ghost Browser en
                    /          •          \ OAuth/OIDC, cookie isolation, passkeys, session randomness
                   /           •           \ Policy quality, API version downgrade, in-browser behaviour
                  /            •            \ Prompt-injection and memory-poisoning probes for an app's AI
-                /             •             \ Attack chains, regressions, labelled corpus: 80 cases, 0 errors
+                /             •             \ Attack chains, regressions, labelled corpus: 91 cases, 0 errors
                /              •              \ Implemented, not in the corpus yet (Part 2): DOM audit, two-
               /               •               \   session access control, OAST, smuggling, second-order,
              /                •                \   GraphQL batching, takeover, prototype gadgets
@@ -138,6 +138,11 @@ reporting (advisories, compliance mapping). Probes are designed to be non-destru
 | Passkeys | Related origins whose passkeys a site accepts, and its passkey endpoints | `webauthnAuditor.js` (2026-12-27) | yes: both |
 | Refresh tokens | Rotation and reuse detection, with a test account's refresh token | `refreshTokenAuditor.js` (2026-12-27) | yes: both |
 | Uploads | Inert test files (SVG, HTML, double extension, type confusion, "../" name) and how each is served back | `uploadAuditor.js` (2026-12-27) | yes: both |
+| CSRF | State-changing actions accepted without a CSRF token or Origin check, on a harmless no-op action of a test account | `csrfAuditor.js` (2026-12-27) | yes: both |
+| Account enumeration | Login, signup and reset forms that reveal whether an account exists (message, status, timing) | `enumerationAuditor.js` (2026-12-27) | yes: both |
+| Password reset | Host-header poisoning of the reset link, a token in the response, a guessable token (test account) | `passwordResetAuditor.js` (2026-12-27) | yes: both |
+| Path traversal | File/download endpoints read outside their folder, confirmed with a benign marker (never a credential file) | `pathTraversalAuditor.js` (2026-12-27) | yes: both |
+| Known-vulnerable libraries | Client-side jQuery/Angular/Lodash/Bootstrap/Moment/DOMPurify versions below a known advisory fix | `knownVulnLibsAuditor.js` (2026-12-27) | yes: both |
 | Data after deletion | With a test account the owner allows to be deleted: the session, records, files, export and sign-in after the app's own delete | `dataRetentionAuditor.js` (2026-12-27) | yes: both |
 | Source audits | Prototype-pollution gadget chains and dependency confusion in a project placed in the code-audit folder (nothing outside it is read) | `prototypeGadgetAuditor.js`, `dependencyConfusionAuditor.js`, `codeRoot.js` | gadget chains yes: `recon-corpus.test.js` |
 | In-browser behaviour | Requests to the visitor's own network (aborted before they leave), site-wide service workers, WebRTC | `browserBehaviorAuditor.js` (2026-12-27) | evaluation yes: `research-modules.test.js` |
@@ -145,9 +150,9 @@ reporting (advisories, compliance mapping). Probes are designed to be non-destru
 **What these results are and are not.**
 
 - A finding is a lead with evidence, not a confirmed vulnerability. Confirm it before reporting it.
-- **Measured on the labelled corpus** (`recon-corpus.test.js`): 80 known cases across 34 modules, each a local
+- **Measured on the labelled corpus** (`recon-corpus.test.js`): 91 known cases across 39 modules, each a local
   server, a real Chromium page, a source tree or a fixed input known to be vulnerable or safe. Result on 2026-12-27:
-  **40 of 40 vulnerable cases found, 40 of 40 safe cases left alone**. Getting there fixed what the corpus found:
+  **46 of 46 vulnerable cases found, 45 of 45 safe cases left alone**. Getting there fixed what the corpus found:
   nine auditors ignored the path of the URL they were given; the JWT key-confusion probe signed with a placeholder key
   instead of the target's own public key, so it never tried the attack it is named after; and five judged safe things
   as findings (a script string escaped for its own quotes, every single-page app on the sensitive-path probe,
@@ -192,9 +197,9 @@ surviving logout or role removal; session-reuse indicators.
 *Status:* cookie isolation (27), OAuth/OIDC configuration (28), passkey related origins and endpoints (23) and
 session identifier randomness done; session invalidation after a password change was already covered by
 `sessionProbe.js`; session fixation and sessions surviving logout with an owner-supplied test account
-(`sessionLifecycleAuditor.js`); refresh-token rotation and reuse detection (`refreshTokenAuditor.js`). Not automated
-on purpose: MFA and account recovery need the person holding the second factor; a login that asks for one is
-reported and nothing is concluded.
+(`sessionLifecycleAuditor.js`); refresh-token rotation and reuse detection (`refreshTokenAuditor.js`). Also done: account enumeration, CSRF on a no-op action, and the password-reset flow (Host-header poisoning,
+token in the response, guessable token), each with a test account. Not automated on purpose: MFA and account
+recovery need the person holding the second factor; a login that asks for one is reported and nothing is concluded.
 
 ### C. Browser and endpoint
 Extension permissions; process isolation; clipboard leakage; download and file-type deception; profile

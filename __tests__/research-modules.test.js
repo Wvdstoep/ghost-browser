@@ -570,3 +570,45 @@ describe('the newest findings feed the attack chains', () => {
     expect(ids([{ key: 'session_survives_deletion', title: 'c' }, { key: 'refresh_token_reusable', title: 'd' }])).toContain('persistent-stolen-session');
   });
 });
+
+// ── batch: CSRF, enumeration, password reset, path traversal, known-vulnerable libraries (2026-12-27) ──
+describe('CSRF, enumeration, password reset, path traversal, known libs', () => {
+  const csrf = require('../src/recon/csrfAuditor');
+  const enu = require('../src/recon/enumerationAuditor');
+  const reset = require('../src/recon/passwordResetAuditor');
+  const trav = require('../src/recon/pathTraversalAuditor');
+  const libs = require('../src/recon/knownVulnLibsAuditor');
+
+  it('CSRF: accepted without token and from a foreign origin is a finding; both enforced is not', () => {
+    expect(csrf.evaluate({ baseline: { status: 200 }, noToken: { status: 200, acceptsWithoutToken: true }, badOrigin: { status: 200, acceptsForeignOrigin: true } }).map((f) => f.key)).toContain('csrf_no_token');
+    expect(csrf.evaluate({ baseline: { status: 200 }, noToken: { status: 403, acceptsWithoutToken: false }, badOrigin: { status: 403, acceptsForeignOrigin: false } })).toEqual([]);
+    expect(csrf.evaluate({ baseline: { status: 401 } })).toEqual([]);
+  });
+  it('CSRF refuses to run without the no-op confirmation', async () => {
+    expect((await csrf.auditCsrf({ actionUrl: 'https://a.example/x', session: 'sid=1' })).error).toMatch(/confirmNoOpAction/);
+  });
+  it('enumeration: a different message or status for existing vs missing is a finding; identical is not', () => {
+    expect(enu.evaluate({ form: 'login', existing: { status: 401, body: 'incorrect password', ms: 50 }, missing: { status: 401, body: 'no such user', ms: 50 } })).toMatchObject({ key: 'account_enumeration' });
+    expect(enu.evaluate({ form: 'login', existing: { status: 401, body: 'invalid', ms: 50 }, missing: { status: 401, body: 'invalid', ms: 55 } })).toBeNull();
+  });
+  it('password reset: host poisoning, token in response and guessable token are findings', () => {
+    expect(reset.evaluate({ reflectsHost: true, evilHost: 'evil.example' }).map((f) => f.key)).toEqual(['reset_host_header_poisoning']);
+    expect(reset.evaluate({ tokenInResponse: true }).map((f) => f.key)).toEqual(['reset_token_in_response']);
+    expect(reset.evaluate({ deliveredToken: '123456' }).map((f) => f.key)).toEqual(['reset_token_guessable']);
+    expect(reset.evaluate({ deliveredToken: require('crypto').randomBytes(32).toString('hex') })).toEqual([]);
+  });
+  it('path traversal: a hit only when the baseline works and the marker comes back', () => {
+    expect(trav.evaluate([{ marker: 'etc/os-release', encoding: '../', baselineOk: true, hit: true }]).map((f) => f.key)).toEqual(['path_traversal']);
+    expect(trav.evaluate([{ marker: 'etc/os-release', baselineOk: false, hit: true }])).toEqual([]);
+    expect(trav.evaluate([{ marker: 'etc/os-release', baselineOk: true, hit: false }])).toEqual([]);
+  });
+  it('path traversal never requests a credential file', () => {
+    const names = trav.MARKERS.map((m) => m.rel).join(' ');
+    expect(names).not.toMatch(/passwd|shadow|id_rsa|\.env|\.aws|\.ssh/);
+  });
+  it('known libs: an old version is flagged, a current one is not; versions parsed from URLs', () => {
+    expect(libs.evaluate({ jquery: '1.7.2' }).map((f) => f.key)).toEqual(['known_vuln_library']);
+    expect(libs.evaluate({ jquery: '3.7.1' })).toEqual([]);
+    expect(libs.detectFromUrls(['/assets/jquery-1.12.4.min.js', 'https://cdn/lodash@4.17.11/lodash.js'])).toMatchObject({ jquery: '1.12.4', lodash: '4.17.11' });
+  });
+});

@@ -57,3 +57,24 @@ describe('Settings ▸ Security in every surface', () => {
     expect(main).toMatch(/onLoadSecurity = \{ loadSecurity\(\) \}/);
   });
 });
+
+describe('the App Map surfaces every scan and the chain trigger (owner 2026-12-27)', () => {
+  const screen = mobile('shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'AssistantScreen.kt');
+  const map = screen.slice(screen.indexOf('val vectorMap = mutableMapOf'), screen.indexOf('\n    )\n', screen.indexOf('val vectorMap = mutableMapOf')));
+  const ids = [...map.matchAll(/"([a-z_]+)" to AuditVectorItem\(/g)].map((m) => m[1]);
+  it('has far more than the original 15 vectors, each still PENDING', () => {
+    expect(ids.length).toBeGreaterThanOrEqual(48);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...map.matchAll(/status = AuditVectorStatus\.PENDING/g)].length).toBe(ids.length);
+  });
+  it('covers the newest scans and the attack-chain trigger', () => {
+    for (const id of ['csrf', 'account_enumeration', 'password_reset', 'path_traversal', 'known_libs', 'data_retention', 'refresh_tokens', 'session_lifecycle', 'uploads', 'dual_tenant', 'graphql', 'web_cache', 'cswsh', 'sse', 'dom_sinks', 'postmessage', 'oauth_oidc', 'cookie_isolation', 'policy_quality', 'api_versions', 'mass_assignment', 'second_order', 'concurrency', 'throttling', 'webauthn', 'prompt_injection', 'attack_chains'])
+      expect(ids, id).toContain(id);
+  });
+  it('every vector added in the 2026-12-27 catalogue names a gb_ tool in its prompt', () => {
+    const added = map.slice(map.indexOf('2026-12-27: the full scan and chain catalogue'));
+    const prompts = [...added.matchAll(/prompt = "([^"]+)"/g)].map((m) => m[1]);
+    expect(prompts.length).toBeGreaterThanOrEqual(36);
+    for (const p of prompts) expect(p, p).toMatch(/gb_[a-z_]+/);
+  });
+});

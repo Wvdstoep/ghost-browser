@@ -1960,7 +1960,332 @@ fun parseAppMapFromChat(targetUrl: String, turns: List<AssistantTurn>): ParsedAp
             summary = "Client-side SPA hash routes, admin consoles, .env, .git, and OpenAPI schemas",
             cwe = "CWE-200 / CWE-538",
             prompt = "Map all client-side SPA routes and probe sensitive endpoints on https://$domain with gb_audit_semantic_surface"
-        )
+        ),
+        // 2026-12-27: the full scan and chain catalogue surfaced in the App Map (every gb_audit_* tool and the chain correlator).
+        "http_headers" to AuditVectorItem(
+            id = "http_headers",
+            name = "HTTP Security Headers & CORS",
+            category = "Transport & Headers",
+            status = AuditVectorStatus.PENDING,
+            summary = "HTTP Security Headers & CORS",
+            cwe = "CWE-693",
+            prompt = "Audit HTTP security headers, verb tampering and CORS on https://$domain with gb_audit_http_headers"
+        ),
+        "policy_quality" to AuditVectorItem(
+            id = "policy_quality",
+            name = "CSP, Permissions-Policy & COOP/COEP Quality",
+            category = "Transport & Headers",
+            status = AuditVectorStatus.PENDING,
+            summary = "CSP, Permissions-Policy & COOP/COEP Quality",
+            cwe = "CWE-693",
+            prompt = "Audit what the CSP, Permissions-Policy and COOP/COEP headers actually allow on https://$domain with gb_audit_policy_quality"
+        ),
+        "cookie_isolation" to AuditVectorItem(
+            id = "cookie_isolation",
+            name = "Cookie Scope & Isolation",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Cookie Scope & Isolation",
+            cwe = "CWE-1275",
+            prompt = "Audit cookie Domain scope, SameSite and __Host- prefixes on https://$domain with gb_audit_cookie_isolation"
+        ),
+        "session_randomness" to AuditVectorItem(
+            id = "session_randomness",
+            name = "Session Token Randomness",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Session Token Randomness",
+            cwe = "CWE-330",
+            prompt = "Request https://$domain several times without cookies and judge the session identifier randomness with gb_audit_token_randomness"
+        ),
+        "token_hygiene" to AuditVectorItem(
+            id = "token_hygiene",
+            name = "JWT Hygiene & Web Storage",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "JWT Hygiene & Web Storage",
+            cwe = "CWE-522",
+            prompt = "Audit JWT expiry, algorithm and token storage hygiene on https://$domain with gb_audit_token_hygiene"
+        ),
+        "jwt_key_confusion" to AuditVectorItem(
+            id = "jwt_key_confusion",
+            name = "JWT Algorithm / Key Confusion",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "JWT Algorithm / Key Confusion",
+            cwe = "CWE-347",
+            prompt = "Audit https://$domain for JWT alg-none and RS256-to-HS256 key confusion using the published JWKS with gb_audit_jwt_key_confusion"
+        ),
+        "oauth_oidc" to AuditVectorItem(
+            id = "oauth_oidc",
+            name = "OAuth 2.0 / OpenID Connect Flow",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "OAuth 2.0 / OpenID Connect Flow",
+            cwe = "CWE-345",
+            prompt = "Audit the OAuth/OIDC discovery and PKCE/redirect handling of https://$domain with gb_audit_oidc and gb_audit_oauth_pkce"
+        ),
+        "session_lifecycle" to AuditVectorItem(
+            id = "session_lifecycle",
+            name = "Session Fixation & Logout (needs a test account)",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Session Fixation & Logout (needs a test account)",
+            cwe = "CWE-384",
+            prompt = "Audit session renewal at sign-in and session invalidation at logout on https://$domain with a TEST account using gb_audit_session_lifecycle (ask the owner for the test login)"
+        ),
+        "refresh_tokens" to AuditVectorItem(
+            id = "refresh_tokens",
+            name = "Refresh Token Rotation & Reuse (needs a test account)",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Refresh Token Rotation & Reuse (needs a test account)",
+            cwe = "CWE-613",
+            prompt = "Audit refresh-token rotation and reuse detection on https://$domain with a TEST account refresh token using gb_audit_refresh_tokens (ask the owner for it)"
+        ),
+        "account_enumeration" to AuditVectorItem(
+            id = "account_enumeration",
+            name = "Account Enumeration",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Account Enumeration",
+            cwe = "CWE-204",
+            prompt = "Audit login, signup and reset forms on https://$domain for account enumeration with gb_audit_enumeration (ask the owner for one test address that exists)"
+        ),
+        "password_reset" to AuditVectorItem(
+            id = "password_reset",
+            name = "Password Reset Flow (needs a test account)",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Password Reset Flow (needs a test account)",
+            cwe = "CWE-640",
+            prompt = "Audit the password-reset flow of https://$domain for Host-header poisoning, token-in-response and guessable tokens with gb_audit_password_reset (ask the owner for a test account)"
+        ),
+        "csrf" to AuditVectorItem(
+            id = "csrf",
+            name = "CSRF on State-Changing Actions (needs a test account)",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "CSRF on State-Changing Actions (needs a test account)",
+            cwe = "CWE-352",
+            prompt = "Audit https://$domain for missing CSRF token / Origin checks on a HARMLESS no-op action with gb_audit_csrf (ask the owner for a test account and a safe no-op action)"
+        ),
+        "webauthn" to AuditVectorItem(
+            id = "webauthn",
+            name = "Passkey / WebAuthn Configuration",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Passkey / WebAuthn Configuration",
+            cwe = "CWE-346",
+            prompt = "Audit the passkey related-origins and endpoints of https://$domain with gb_audit_webauthn"
+        ),
+        "dual_tenant" to AuditVectorItem(
+            id = "dual_tenant",
+            name = "Cross-Tenant Isolation (needs two test accounts)",
+            category = "Access Control & Auth",
+            status = AuditVectorStatus.PENDING,
+            summary = "Cross-Tenant Isolation (needs two test accounts)",
+            cwe = "CWE-639",
+            prompt = "Audit cross-tenant object isolation on https://$domain with TWO TEST accounts using gb_audit_dual_tenant (ask the owner for both logins and account A's own object ids)"
+        ),
+        "path_traversal" to AuditVectorItem(
+            id = "path_traversal",
+            name = "Path Traversal on File Endpoints",
+            category = "Injection & Payloads",
+            status = AuditVectorStatus.PENDING,
+            summary = "Path Traversal on File Endpoints",
+            cwe = "CWE-22",
+            prompt = "Audit download/file endpoints on https://$domain for path traversal to a benign marker with gb_audit_path_traversal"
+        ),
+        "second_order" to AuditVectorItem(
+            id = "second_order",
+            name = "Second-Order Stored Injection",
+            category = "Injection & Payloads",
+            status = AuditVectorStatus.PENDING,
+            summary = "Second-Order Stored Injection",
+            cwe = "CWE-79",
+            prompt = "Audit https://$domain for second-order stored injection (write in one place, rendered in another) with gb_audit_second_order"
+        ),
+        "mass_assignment" to AuditVectorItem(
+            id = "mass_assignment",
+            name = "Mass Assignment & Privilege Fields",
+            category = "Injection & Payloads",
+            status = AuditVectorStatus.PENDING,
+            summary = "Mass Assignment & Privilege Fields",
+            cwe = "CWE-915",
+            prompt = "Audit state-changing endpoints on https://$domain for mass assignment of role/isAdmin/credits with gb_audit_mass_assignment"
+        ),
+        "uploads" to AuditVectorItem(
+            id = "uploads",
+            name = "Upload Pipeline Safety (needs a test account)",
+            category = "Injection & Payloads",
+            status = AuditVectorStatus.PENDING,
+            summary = "Upload Pipeline Safety (needs a test account)",
+            cwe = "CWE-434",
+            prompt = "Audit the upload pipeline of https://$domain with inert test files using gb_audit_uploads (ask the owner for a test account that can upload)"
+        ),
+        "api_versions" to AuditVectorItem(
+            id = "api_versions",
+            name = "API Version Downgrade",
+            category = "API & GraphQL",
+            status = AuditVectorStatus.PENDING,
+            summary = "API Version Downgrade",
+            cwe = "CWE-284",
+            prompt = "Audit whether older API versions on https://$domain answer without the current version's login with gb_audit_api_versions"
+        ),
+        "graphql" to AuditVectorItem(
+            id = "graphql",
+            name = "GraphQL Introspection, Depth & Batching",
+            category = "API & GraphQL",
+            status = AuditVectorStatus.PENDING,
+            summary = "GraphQL Introspection, Depth & Batching",
+            cwe = "CWE-770",
+            prompt = "Audit GraphQL introspection, query depth and batching amplification on https://$domain with gb_audit_graphql_resilience and gb_audit_graphql_batch"
+        ),
+        "openapi_fuzz" to AuditVectorItem(
+            id = "openapi_fuzz",
+            name = "OpenAPI / Swagger Contract Fuzzing",
+            category = "API & GraphQL",
+            status = AuditVectorStatus.PENDING,
+            summary = "OpenAPI / Swagger Contract Fuzzing",
+            cwe = "CWE-20",
+            prompt = "Audit a published OpenAPI/Swagger schema on https://$domain and fuzz its endpoints with gb_audit_openapi_fuzz"
+        ),
+        "web_cache" to AuditVectorItem(
+            id = "web_cache",
+            name = "Web Cache Deception & Poisoning",
+            category = "Protocol & Gateway",
+            status = AuditVectorStatus.PENDING,
+            summary = "Web Cache Deception & Poisoning",
+            cwe = "CWE-525",
+            prompt = "Audit https://$domain for web cache deception and cache poisoning with gb_audit_web_cache"
+        ),
+        "cswsh" to AuditVectorItem(
+            id = "cswsh",
+            name = "Cross-Site WebSocket Hijacking",
+            category = "Protocol & Gateway",
+            status = AuditVectorStatus.PENDING,
+            summary = "Cross-Site WebSocket Hijacking",
+            cwe = "CWE-1385",
+            prompt = "Audit WebSocket upgrade Origin checks on https://$domain with gb_audit_cswsh"
+        ),
+        "sse" to AuditVectorItem(
+            id = "sse",
+            name = "Server-Sent Event Stream Authorization",
+            category = "Protocol & Gateway",
+            status = AuditVectorStatus.PENDING,
+            summary = "Server-Sent Event Stream Authorization",
+            cwe = "CWE-306",
+            prompt = "Find the event streams https://$domain opens (gb_audit_browser_behavior) then check they require a login with gb_audit_sse"
+        ),
+        "dom_sinks" to AuditVectorItem(
+            id = "dom_sinks",
+            name = "DOM XSS Sinks & Web Storage",
+            category = "Client-Side & AST",
+            status = AuditVectorStatus.PENDING,
+            summary = "DOM XSS Sinks & Web Storage",
+            cwe = "CWE-79",
+            prompt = "Audit the live DOM of https://$domain for dangerous sinks and token storage with gb_audit_dom_sinks"
+        ),
+        "postmessage" to AuditVectorItem(
+            id = "postmessage",
+            name = "postMessage Trust Boundaries",
+            category = "Client-Side & AST",
+            status = AuditVectorStatus.PENDING,
+            summary = "postMessage Trust Boundaries",
+            cwe = "CWE-346",
+            prompt = "Audit window.postMessage handlers and origin checks on https://$domain with gb_audit_postmessage"
+        ),
+        "known_libs" to AuditVectorItem(
+            id = "known_libs",
+            name = "Known-Vulnerable JS Libraries",
+            category = "Client-Side & AST",
+            status = AuditVectorStatus.PENDING,
+            summary = "Known-Vulnerable JS Libraries",
+            cwe = "CWE-1104",
+            prompt = "Read the client-side library versions on https://$domain and flag known-vulnerable ones with gb_audit_known_libs"
+        ),
+        "browser_behavior" to AuditVectorItem(
+            id = "browser_behavior",
+            name = "In-Browser Behaviour (local net, SW, WebRTC, downloads)",
+            category = "Client-Side & AST",
+            status = AuditVectorStatus.PENDING,
+            summary = "In-Browser Behaviour (local net, SW, WebRTC, downloads)",
+            cwe = "CWE-918",
+            prompt = "Open https://$domain in a throwaway session and watch for local-network requests, service workers, WebRTC and auto-downloads with gb_audit_browser_behavior"
+        ),
+        "dependency_confusion" to AuditVectorItem(
+            id = "dependency_confusion",
+            name = "Dependency Confusion (code audit folder)",
+            category = "Supply Chain",
+            status = AuditVectorStatus.PENDING,
+            summary = "Dependency Confusion (code audit folder)",
+            cwe = "CWE-427",
+            prompt = "Scan a project placed in the code-audit folder for unclaimed internal package names with gb_audit_dependency_confusion"
+        ),
+        "concurrency" to AuditVectorItem(
+            id = "concurrency",
+            name = "Race Conditions & Idempotency",
+            category = "Business Logic & State",
+            status = AuditVectorStatus.PENDING,
+            summary = "Race Conditions & Idempotency",
+            cwe = "CWE-362",
+            prompt = "Audit a state-changing endpoint on https://$domain for race conditions and missing idempotency with gb_audit_concurrency"
+        ),
+        "throttling" to AuditVectorItem(
+            id = "throttling",
+            name = "Rate Limiting & Throttling",
+            category = "Business Logic & State",
+            status = AuditVectorStatus.PENDING,
+            summary = "Rate Limiting & Throttling",
+            cwe = "CWE-799",
+            prompt = "Audit a sensitive endpoint on https://$domain for missing rate limiting with gb_audit_throttling"
+        ),
+        "cve_verification" to AuditVectorItem(
+            id = "cve_verification",
+            name = "Non-Destructive CVE Verification",
+            category = "Network & Perimeter",
+            status = AuditVectorStatus.PENDING,
+            summary = "Non-Destructive CVE Verification",
+            cwe = "CWE-1395",
+            prompt = "Verify CVEs on https://$domain non-destructively (behavioural, harmless canary) with gb_audit_cve_verification"
+        ),
+        "secret_exposure" to AuditVectorItem(
+            id = "secret_exposure",
+            name = "Exposed Secrets in Bundles & Config",
+            category = "Data & Privacy",
+            status = AuditVectorStatus.PENDING,
+            summary = "Exposed Secrets in Bundles & Config",
+            cwe = "CWE-312",
+            prompt = "Scan https://$domain client bundles and exposed config for leaked secrets with gb_audit_vibe_security"
+        ),
+        "data_retention" to AuditVectorItem(
+            id = "data_retention",
+            name = "Data Kept After Deletion (needs a test account)",
+            category = "Data & Privacy",
+            status = AuditVectorStatus.PENDING,
+            summary = "Data Kept After Deletion (needs a test account)",
+            cwe = "CWE-212",
+            prompt = "Audit whether https://$domain keeps data after account deletion with a TEST account using gb_audit_data_retention (ask the owner to allow deleting the test account)"
+        ),
+        "prompt_injection" to AuditVectorItem(
+            id = "prompt_injection",
+            name = "AI Feature Prompt Injection (the app's own AI)",
+            category = "AI & Agents",
+            status = AuditVectorStatus.PENDING,
+            summary = "AI Feature Prompt Injection (the app's own AI)",
+            cwe = "CWE-74",
+            prompt = "Test the app's own AI feature on https://$domain for prompt injection with gb_prompt_injection_probes then judge with gb_prompt_injection_judge"
+        ),
+        "attack_chains" to AuditVectorItem(
+            id = "attack_chains",
+            name = "Attack-Chain Correlation (combine all findings)",
+            category = "Correlation & Chains",
+            status = AuditVectorStatus.PENDING,
+            summary = "Attack-Chain Correlation (combine all findings)",
+            cwe = "CWE-284",
+            prompt = "Correlate every finding kept for https://$domain into attack chains with gb_attack_chains, then propose containment and verify fixes with gb_verify_fix"
+        ),
     )
 
 
