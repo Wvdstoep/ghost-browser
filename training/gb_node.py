@@ -325,14 +325,31 @@ def fetch_adapter(name):
     tgz = into + ".tgz"
     req = urllib.request.Request(f"{HUB}/v1/training/adapters/{short}",
                                  headers={"Authorization": f"Bearer {TOKEN}"})
+    import hashlib
+    digest = hashlib.sha256()
     with urllib.request.urlopen(req, timeout=600) as r, open(tgz, "wb") as fh:
+        expected = (r.headers.get("X-Content-SHA256") or "").strip().lower()
         while True:
             chunk = r.read(1 << 20)
             if not chunk:
                 break
+            digest.update(chunk)
             fh.write(chunk)
+    # Integrity (2026-12-27): the hub sends the hash the adapter arrived with; a different file is not unpacked.
+    if expected and digest.hexdigest() != expected:
+        os.remove(tgz)
+        raise RuntimeError(f"adapter {short}: content does not match the hub's hash; not unpacked")
+    # Never unpack outside the adapter's folder (tar slip): the "data" filter where Python has it, a check otherwise.
+    root = os.path.realpath(into)
     with tarfile.open(tgz, "r:gz") as tf:
-        tf.extractall(into)
+        for m in tf.getmembers():
+            target = os.path.realpath(os.path.join(into, m.name))
+            if not (target == root or target.startswith(root + os.sep)) or m.issym() or m.islnk() or m.isdev():
+                raise RuntimeError(f"adapter {short}: unsafe entry {m.name!r}; not unpacked")
+        try:
+            tf.extractall(into, filter="data")
+        except TypeError:
+            tf.extractall(into)
     try:
         os.remove(tgz)
     except OSError:

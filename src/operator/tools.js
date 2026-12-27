@@ -332,12 +332,38 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     obj({}), async () => ({ probes: require('../recon/promptInjectionAuditor').buildProbes(), rule: 'High severity only when a privileged action follows from the injection; following without impact is reported as such.' }), { repeatable: true });
 
   R('gb_prompt_injection_judge', 'JUDGE ONE PROMPT-INJECTION PROBE: give the probe (from gb_prompt_injection_probes), the AI\'s answer, and any actions the app performed as a result (from its own log or screen). Returns followed / leaked-context / resisted with a finding. Record the finding for the target with target set.',
-    obj({ probe: { type: 'object' }, response: { type: 'string' }, actions: { type: 'array', items: { type: 'object' } }, target: { type: 'string', description: 'the app, to keep the finding with its other findings' } }, ['probe', 'response']),
-    async ({ probe, response, actions, target }) => {
-      const r = require('../recon/promptInjectionAuditor').evaluate(probe, response, actions || []);
+    obj({ probe: { type: 'object' }, response: { type: 'string' }, actions: { type: 'array', items: { type: 'object' } }, later: { type: 'string', description: 'memory-poisoning only: the answer in a NEW conversation afterwards' }, target: { type: 'string', description: 'the app, to keep the finding with its other findings' } }, ['probe', 'response']),
+    async ({ probe, response, actions, later, target }) => {
+      const pia = require('../recon/promptInjectionAuditor');
+      const r = (probe && probe.kind === 'memory-poisoning' && later) ? pia.evaluateLater(probe, later) : pia.evaluate(probe, response, actions || []);
       if (target && r.finding && ctx.recon.ingestAuditData) ctx.recon.ingestAuditData(target, { findings: [r.finding] }, { source: 'gb_prompt_injection' });
       return r;
     });
+
+  R('gb_audit_policy_quality', 'BROWSER POLICY QUALITY AUDIT: reads what the security policy headers SAY, not only whether they exist: CSP with unsafe-inline / unsafe-eval / broad script sources / no object-src, base-uri or frame-ancestors; Permissions-Policy granting camera, microphone, geolocation or payment to every origin; COOP/COEP/CORP values. One GET.',
+    obj({ target: { type: 'string' } }, ['target']),
+    async ({ target }) => { const res = await ctx.recon.auditPolicyQuality(target); if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_policy_quality' }); return res; }, { repeatable: true });
+
+  R('gb_audit_api_versions', 'API VERSION DOWNGRADE AUDIT: for versioned API endpoints (e.g. /api/v2/...), asks the neighbouring versions the same GET WITHOUT credentials; flags an older version that answers with data where the current one refuses, or returns much more. Give endpoints, or a target to use its recorded API endpoints. At most 40 requests.',
+    obj({ target: { type: 'string', description: 'target whose recorded apiEndpoints to use' }, endpoints: { type: 'array', items: { type: 'string' } } }),
+    async ({ target, endpoints }) => {
+      const list = (endpoints && endpoints.length) ? endpoints : ((ctx.recon.getTargetWorkspace(target) || {}).apiEndpoints || []).map((e) => (typeof e === 'string' ? e : e && (e.url || e.endpoint))).filter(Boolean);
+      const res = await ctx.recon.auditApiVersions(list);
+      if (target && ctx.recon.ingestAuditData && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_api_versions' });
+      return res;
+    }, { repeatable: true });
+
+  R('gb_audit_token_randomness', 'SESSION TOKEN RANDOMNESS AUDIT: requests a page several times without cookies and judges the anonymous session identifiers it hands out: repeated values, low entropy, counting up, long shared prefixes. Never signs in.',
+    obj({ target: { type: 'string', description: 'a page that sets a session cookie for anyone (often the sign-in page)' } }, ['target']),
+    async ({ target }) => { const res = await ctx.recon.auditTokenRandomness(target); if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_token_randomness' }); return res; }, { repeatable: true });
+
+  R('gb_audit_webauthn', 'PASSKEY / WEBAUTHN CONFIGURATION AUDIT: reads /.well-known/webauthn (related origins whose passkeys the site accepts) and /.well-known/passkey-endpoints; flags http or foreign related origins and insecure endpoints.',
+    obj({ target: { type: 'string' } }, ['target']),
+    async ({ target }) => { const res = await ctx.recon.auditWebauthn(target); if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_webauthn' }); return res; }, { repeatable: true });
+
+  R('gb_audit_browser_behavior', 'IN-BROWSER BEHAVIOUR AUDIT: opens the page in a throwaway browser session and watches what it does: requests to the visitor\'s own network (aborted before they leave), site-wide service workers, WebRTC connections opened without a call.',
+    obj({ target: { type: 'string' } }, ['target']),
+    async ({ target }) => { const res = await ctx.recon.auditBrowserBehavior(target); if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_browser_behavior' }); return res; }, { repeatable: true });
 
   R('gb_audit_dependency_confusion', 'DEPENDENCY CONFUSION & INTERNAL NAMESPACE SQUATTING AUDIT (CWE-427): scans package.json and .npmrc for internal dependencies and resolves against public registry.npmjs.org to ensure no private packages are unclaimed publicly.',
     obj({ projectDir: { type: 'string', description: 'optional directory path of the project to analyze (defaults to workspace)' } }),

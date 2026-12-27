@@ -124,4 +124,11 @@ module.exports = {
   evaluateSetCookies: require('./cookieIsolationAuditor').evaluateSetCookies,
   buildPromptInjectionProbes: require('./promptInjectionAuditor').buildProbes,
   evaluatePromptInjection: require('./promptInjectionAuditor').evaluate,
+  auditPolicyQuality: require('./policyQualityAuditor').auditPolicyQuality,
+  evaluatePolicies: require('./policyQualityAuditor').evaluatePolicies,
+  auditApiVersions: require('./apiVersionAuditor').auditApiVersions,
+  auditTokenRandomness: require('./tokenRandomnessAuditor').auditTokenRandomness,
+  evaluateTokenSamples: require('./tokenRandomnessAuditor').evaluateSamples,
+  auditWebauthn: require('./webauthnAuditor').auditWebauthn,
+  evaluateBrowserBehavior: require('./browserBehaviorAuditor').evaluate,
 };

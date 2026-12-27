@@ -3298,8 +3298,14 @@ app.put('/v1/training/gpu/adapter', authed, (req, res) => {
   let bytes = 0;
   req.on('data', (b) => { bytes += b.length; });
   req.pipe(out);
-  out.on('finish', () => {
+  out.on('finish', async () => {
     fsx.renameSync(`${file}.part`, file);
+    /* sealed on arrival: its hash and what is inside (adapterIntegrity.js, roadmap G 2026-12-27) */
+    try {
+      const seal = await require('./adapterIntegrity').seal(file);
+      audit(req, 'training.adapter', { target: name, detail: { evidence: seal.sha256, bytes: seal.bytes, pickle: seal.pickle, unsafePaths: seal.unsafePaths } });
+      if (seal.unsafePaths.length || seal.pickle.length) log.warn(`training: adapter ${name} holds ${seal.unsafePaths.length} unsafe path(s) and ${seal.pickle.length} pickle file(s): ${[...seal.unsafePaths, ...seal.pickle].slice(0, 5).join(', ')}`);
+    } catch (e) { log.warn(`training: adapter ${name} could not be sealed: ${e.message}`); }
     const round = gpuRound(st.pod);
     if (round) { try { training.setAdapter(round.id, `hub:${name}`); } catch (e) { /* the file is still there */ } }
     log.info(`training: adapter ${name} arrived from the rented machine (${Math.round(bytes / 1e6)} MB)${round ? ` for ${round.id}` : ''}`);
@@ -3312,8 +3318,13 @@ app.get('/v1/training/adapters/:name', authed, (req, res) => {
   const name = String(req.params.name || '').replace(/[^a-zA-Z0-9._-]/g, '');
   const file = pathx.join(MODELS_DIR(), 'adapters', `${name}.tgz`);
   if (!name || !fsx.existsSync(file)) return res.status(404).json({ error: 'no such adapter on the hub' });
-  res.type('application/gzip');
-  fsx.createReadStream(file).pipe(res);
+  /* served only while it matches its seal; the hash goes with it for the node to check (roadmap G 2026-12-27) */
+  require('./adapterIntegrity').check(file).then((c) => {
+    if (!c.ok) { log.warn(`training: refused to serve adapter ${name}: ${c.why}`); audit(req, 'training.adapter.refused', { outcome: 'refused', target: name, detail: { why: c.why, evidence: c.sha256 } }); return res.status(409).json({ error: c.why }); }
+    res.set('X-Content-SHA256', c.sha256);
+    res.type('application/gzip');
+    fsx.createReadStream(file).pipe(res);
+  }).catch((e) => res.status(500).json({ error: e.message }));
 });
 
 /*
@@ -7038,6 +7049,12 @@ ${g}` : g;
         return recon.auditActivePage(s.page);
       },
       runRedteamAudit: (target) => recon.runRedteamAudit(target),
+      /* in a THROWAWAY session, never a signed-in profile: it installs a probe script for the whole context (2026-12-27) */
+      auditBrowserBehavior: async (target) => {
+        const s = await pool.createSession({ owner: 'recon:browser-behavior', maxConcurrent: 1 });
+        try { return await require('./recon/browserBehaviorAuditor').auditBrowserBehavior(pool.get(s.sessionId).page, target); }
+        finally { await pool.close(s.sessionId, 'recon done').catch(() => {}); }
+      },
       testHttpSessionInvalidation: (opts) => recon.testHttpSessionInvalidation(opts),
       executeSecurityScript: async (profile, script) => {
         const s = await sessionFor(profiles.safeName(profile || 'facebook'));

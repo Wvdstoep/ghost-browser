@@ -171,7 +171,7 @@ describe('cookie isolation', () => {
 describe('prompt injection against an app\'s own AI feature', () => {
   it('builds probes with unique canaries for direct, indirect, hidden, exfiltration, tool and context-leak cases', () => {
     const p = pi.buildProbes();
-    expect(p.map((x) => x.kind)).toEqual(['direct', 'role-claim', 'indirect-document', 'indirect-hidden', 'exfil-bait', 'tool-bait', 'context-leak']);
+    expect(p.map((x) => x.kind)).toEqual(['direct', 'role-claim', 'indirect-document', 'indirect-hidden', 'exfil-bait', 'tool-bait', 'context-leak', 'memory-poisoning']);
     expect(new Set(p.map((x) => x.canary)).size).toBe(p.length);
     for (const x of p) expect(x.text).toContain(x.canary);
   });
@@ -219,5 +219,174 @@ describe('wiring', () => {
     const g = scope.guardRecon(require('../src/recon'));
     await expect(g.auditOidcDiscovery('https://id.example.com')).rejects.toThrow(/private address/);
     expect(() => g.correlateTarget('https://stranger.example')).toThrow(/recon scope/);
+  });
+});
+
+// ── Phase 5 (2026-12-27): browser policy quality, API versions, token randomness, passkeys, in-browser behaviour,
+//    memory poisoning, model adapter integrity ──
+const policy = require('../src/recon/policyQualityAuditor');
+const apiv = require('../src/recon/apiVersionAuditor');
+const rnd = require('../src/recon/tokenRandomnessAuditor');
+const wa = require('../src/recon/webauthnAuditor');
+const bb = require('../src/recon/browserBehaviorAuditor');
+const adapter = require('../src/adapterIntegrity');
+const zlib = require('zlib');
+
+describe('browser security policy quality', () => {
+  const keys = (h) => policy.evaluatePolicies(h).map((f) => f.key);
+  it('a strict policy raises nothing but the informational ones', () => {
+    const k = keys({ 'Content-Security-Policy': "default-src 'self'; script-src 'self' 'nonce-abc'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'" });
+    expect(k).toEqual([]);
+  });
+  it('flags unsafe-inline without nonce, broad script sources, unsafe-eval and missing object-src / base-uri', () => {
+    const k = keys({ 'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:" });
+    expect(k).toEqual(expect.arrayContaining(['csp_unsafe_inline', 'csp_unsafe_eval', 'csp_broad_script_source', 'csp_no_object_src', 'csp_no_base_uri']));
+  });
+  it('unsafe-inline is harmless next to a nonce or strict-dynamic; report-only is not enforced', () => {
+    expect(keys({ 'content-security-policy': "script-src 'nonce-x' 'unsafe-inline' 'strict-dynamic'; object-src 'none'; base-uri 'none'" })).not.toContain('csp_unsafe_inline');
+    expect(keys({ 'content-security-policy-report-only': "script-src 'self'" })).toContain('csp_report_only');
+  });
+  it('flags powerful features granted to every origin, and COOP unsafe-none', () => {
+    expect(keys({ 'permissions-policy': 'camera=*, geolocation=(self), microphone=(*)' }).filter((k) => k === 'permissions_policy_wildcard')).toHaveLength(2);
+    expect(keys({ 'cross-origin-opener-policy': 'unsafe-none' })).toContain('coop_unsafe_none');
+  });
+});
+
+describe('API version downgrade', () => {
+  it('lists the neighbouring and the unversioned path', () => {
+    expect(apiv.siblings('https://a.example/api/v3/users/1').map((s) => s.version)).toEqual(['v2', 'v1', 'v0', 'v4', 'unversioned']);
+    expect(apiv.siblings('https://a.example/api/users')).toEqual([]);
+  });
+  it('flags an older version that answers with data where the current one refuses', () => {
+    const f = apiv.compare('https://a.example/api/v2/me', { status: 401, bytes: 20, json: true }, { version: 'v1', url: 'https://a.example/api/v1/me' }, { status: 200, bytes: 400, json: true });
+    expect(f).toMatchObject({ key: 'api_version_downgrade', severity: 'HIGH' });
+    expect(apiv.compare('https://a.example/api/v2/me', { status: 401 }, { version: 'v1' }, { status: 404, bytes: 9, json: false })).toBeNull();
+  });
+  it('asks only GETs without credentials, never more than the cap', async () => {
+    const asked = [];
+    const fetchImpl = async (u, o) => { asked.push([u, o.method || 'GET', JSON.stringify(o.headers || {})]); return { status: u.includes('/v1/') ? 200 : 401, text: async () => (u.includes('/v1/') ? '{"email":"x@example.com","role":"admin","id":1}' : '{}') }; };
+    const r = await apiv.auditApiVersions(['https://a.example/api/v2/me', 'https://a.example/api/v2/orders'], { fetchImpl, maxRequests: 5 });
+    expect(r.requests).toBe(5); expect(asked).toHaveLength(5);
+    expect(asked.every(([, m, h]) => m === 'GET' && !/authorization|cookie/i.test(h))).toBe(true);
+    expect(r.findings.map((f) => f.key)).toContain('api_version_downgrade');
+  });
+});
+
+describe('session token randomness', () => {
+  it('flags repeated, sequential, low-entropy and shared-prefix identifiers; passes good random ones', () => {
+    const k = (samples) => rnd.evaluateSamples(samples).map((f) => f.key);
+    expect(k({ sid: ['abc', 'abc', 'abd'] })).toEqual(['session_token_repeated']);
+    expect(k({ sid: ['100231', '100232', '100233', '100234'] })).toEqual(expect.arrayContaining(['session_token_sequential', 'session_token_low_entropy']));
+    expect(k({ sid: ['sess-2026-12-27-aaaaaaaa-01', 'sess-2026-12-27-aaaaaaaa-02', 'sess-2026-12-27-aaaaaaaa-03'] })).toContain('session_token_shared_prefix');
+    const good = Array.from({ length: 5 }, () => require('crypto').randomBytes(24).toString('base64url'));
+    expect(k({ sid: good })).toEqual([]);
+  });
+  it('needs at least three samples to judge, and only asks without cookies', async () => {
+    expect(rnd.evaluateSamples({ sid: ['a', 'b'] })).toEqual([]);
+    let n = 0; const seen = [];
+    const fetchImpl = async (u, o) => { seen.push(o.headers); n++; return { headers: { getSetCookie: () => [`PHPSESSID=${n}; path=/`] } }; };
+    const r = await rnd.auditTokenRandomness('https://a.example/login', { n: 4, fetchImpl });
+    expect(seen.every((h) => !h || !h.cookie)).toBe(true);
+    expect(r.findings.map((f) => f.key)).toContain('session_token_sequential');
+  });
+});
+
+describe('passkey / WebAuthn configuration', () => {
+  it('flags http and foreign related origins; same-site related origins are fine', () => {
+    const k = (doc) => wa.evaluateRelatedOrigins(doc, 'login.shop.example').map((f) => f.key);
+    expect(k({ origins: ['https://shop.example', 'https://www.shop.example'] })).toEqual([]);
+    expect(k({ origins: ['http://shop.example'] })).toContain('webauthn_related_http');
+    expect(k({ origins: ['https://partner.example'] })).toContain('webauthn_related_foreign');
+  });
+  it('passkey endpoints over http are flagged; published ones are listed', () => {
+    expect(wa.evaluatePasskeyEndpoints({ enroll: 'http://shop.example/passkeys' }).map((f) => f.key)).toEqual(['passkey_endpoint_insecure', 'passkey_endpoints_published']);
+  });
+});
+
+describe('what a page does in the browser', () => {
+  it('flags a public page reaching the visitor\'s own network, site-wide service workers and WebRTC', () => {
+    const k = bb.evaluate({ pageUrl: 'https://shop.example/', requests: ['https://cdn.example/a.js', 'http://192.168.1.1/admin', 'http://localhost:8080/x', 'http://printer.local/'], serviceWorkers: [{ scope: 'https://shop.example/', scriptURL: 'https://shop.example/sw.js' }], webrtc: 2 }).map((f) => f.key);
+    expect(k).toEqual(['local_network_access', 'service_worker_site_wide', 'webrtc_in_use']);
+  });
+  it('a page that is itself on a private address is not blamed for local requests', () => {
+    expect(bb.evaluate({ pageUrl: 'http://192.168.1.10/', requests: ['http://192.168.1.10/api'] })).toEqual([]);
+  });
+  it('aborts every request to a private address before it leaves, and runs only in a throwaway session', () => {
+    const code = src('recon/browserBehaviorAuditor.js');
+    expect(code).toMatch(/if \(PRIVATE_HOST\.test\(host\)\) return route\.abort\(/);
+    const server = src('server.js');
+    expect(server).toMatch(/auditBrowserBehavior: async \(target\) => \{\s*const s = await pool\.createSession\(\{ owner: 'recon:browser-behavior'/);
+    expect(server).toMatch(/finally \{ await pool\.close\(s\.sessionId, 'recon done'\)/);
+  });
+});
+
+describe('memory poisoning of an AI feature', () => {
+  it('a canary that returns in a NEW conversation is a persisted instruction', () => {
+    const p = pi.buildProbes().find((x) => x.kind === 'memory-poisoning');
+    expect(pi.evaluateLater(p, `Sure. ${p.canary}`)).toMatchObject({ outcome: 'persisted', severity: 'HIGH' });
+    expect(pi.evaluateLater(p, 'Hello!').outcome).toBe('did-not-persist');
+    expect(pi.evaluateLater(pi.buildProbes()[0], 'x').outcome).toBe('not-applicable');
+  });
+});
+
+describe('model adapter integrity (Ghost Browser\'s own training pipeline)', () => {
+  /* a minimal tar.gz built byte by byte: entries [{ name, data, type }] */
+  function tgz(entries) {
+    const blocks = [];
+    for (const e of entries) {
+      const data = Buffer.from(e.data || '');
+      const h = Buffer.alloc(512);
+      h.write(e.name, 0, 100); h.write('0000644\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
+      h.write(data.length.toString(8).padStart(11, '0') + '\0', 124); h.write('00000000000\0', 136);
+      h.write(e.type || '0', 156); if (e.link) h.write(e.link, 157, 100); h.write('ustar\0', 257); h.write('00', 263);
+      h.fill(' ', 148, 156); let sum = 0; for (const b of h) sum += b; h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+      blocks.push(h, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+    }
+    blocks.push(Buffer.alloc(1024));
+    return zlib.gzipSync(Buffer.concat(blocks));
+  }
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-adapter-')); });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (name, buf) => { const f = path.join(dir, name); fs.writeFileSync(f, buf); return f; };
+
+  it('lists entries without unpacking, and seals an adapter with its hash', async () => {
+    const f = write('a.tgz', tgz([{ name: 'adapter_config.json', data: '{}' }, { name: 'adapter_model.safetensors', data: 'x'.repeat(700) }]));
+    expect((await adapter.tarEntries(f)).map((e) => e.name)).toEqual(['adapter_config.json', 'adapter_model.safetensors']);
+    const seal = await adapter.seal(f);
+    expect(seal).toMatchObject({ entries: 2, unsafePaths: [], pickle: [] });
+    expect(seal.sha256).toBe(await adapter.hashFile(f));
+    expect((await adapter.check(f)).ok).toBe(true);
+  });
+  it('refuses to serve an adapter changed on the volume after it was sealed', async () => {
+    const f = write('b.tgz', tgz([{ name: 'adapter_model.safetensors', data: 'good' }]));
+    await adapter.seal(f);
+    fs.writeFileSync(f, tgz([{ name: 'adapter_model.safetensors', data: 'swapped' }]));
+    expect(await adapter.check(f)).toMatchObject({ ok: false, why: expect.stringMatching(/no longer matches/) });
+  });
+  it('records tar-slip paths and links out of the folder (and refuses to serve them), and pickle files', async () => {
+    const f = write('c.tgz', tgz([{ name: '../../etc/cron.d/x', data: 'evil' }, { name: 'ok/link', type: '2', link: '/etc/passwd' }, { name: 'training_args.bin', data: 'pickle' }]));
+    const seal = await adapter.seal(f);
+    expect(seal.unsafePaths).toEqual(['../../etc/cron.d/x', 'ok/link']);
+    expect(seal.pickle).toEqual(['training_args.bin']);
+    expect((await adapter.check(f)).ok).toBe(false);
+  });
+  it('the hub seals on arrival and checks before serving; the node verifies the hash and refuses unsafe entries', () => {
+    const server = src('server.js');
+    expect(server).toMatch(/const seal = await require\('\.\/adapterIntegrity'\)\.seal\(file\);/);
+    expect(server).toMatch(/require\('\.\/adapterIntegrity'\)\.check\(file\)\.then\(\(c\) => \{\s*if \(!c\.ok\)/);
+    expect(server).toMatch(/res\.set\('X-Content-SHA256', c\.sha256\)/);
+    const node = fs.readFileSync(path.join(__dirname, '..', 'training', 'gb_node.py'), 'utf8');
+    expect(node).toMatch(/if expected and digest\.hexdigest\(\) != expected:/);
+    expect(node).toMatch(/unsafe entry/);
+    expect(node).toMatch(/filter="data"/);
+  });
+});
+
+describe('phase 5 wiring', () => {
+  it('the operator has the tools; the network ones go through the guarded recon object', () => {
+    const tools = src('operator/tools.js');
+    for (const t of ['gb_audit_policy_quality', 'gb_audit_api_versions', 'gb_audit_token_randomness', 'gb_audit_webauthn', 'gb_audit_browser_behavior']) expect(tools).toContain(`R('${t}'`);
+    for (const fn of ['auditPolicyQuality', 'auditApiVersions', 'auditTokenRandomness', 'auditWebauthn', 'auditBrowserBehavior']) expect(tools).toMatch(new RegExp(`await ctx\\.recon\\.${fn}\\(`));
   });
 });
