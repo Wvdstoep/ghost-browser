@@ -141,4 +141,11 @@ module.exports = {
   auditPasswordReset: require('./passwordResetAuditor').auditPasswordReset,
   auditPathTraversal: require('./pathTraversalAuditor').auditPathTraversal,
   auditKnownVulnLibs: require('./knownVulnLibsAuditor').auditKnownVulnLibs,
+  // engagements (owner-only open/close via server) and the client report / retest (read-only)
+  listEngagements: require('./engagement').list,
+  getEngagement: require('./engagement').get,
+  engagementAuthorises: require('./engagement').authorises,
+  buildReport: require('./report').buildReport,
+  reportMarkdown: (t, o) => require('./report').toMarkdown(require('./report').buildReport(t, o)),
+  retestTarget: require('./report').retest,
 };

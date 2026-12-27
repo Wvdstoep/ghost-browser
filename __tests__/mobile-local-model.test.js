@@ -58,6 +58,22 @@ describe('Settings ▸ Security in every surface', () => {
   });
 });
 
+describe('the on-device agent never touches the WebView off its thread (owner 2026-12-27)', () => {
+  // compare CODE only: drop // comment tails so a comment mentioning web.url does not count
+  const codeOnly = main.split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+  it('agentTabContext and the list_profiles tool read the cached lastUrl, not web.url', () => {
+    const ctx = codeOnly.slice(codeOnly.indexOf('private fun agentTabContext'), codeOnly.indexOf('private fun agentTabContext') + 400);
+    expect(ctx).toMatch(/val u = lastUrl/);
+    expect(ctx).not.toMatch(/web\.url/);
+    const lp = codeOnly.slice(codeOnly.indexOf('"list_profiles" ->'), codeOnly.indexOf('"list_profiles" ->') + 400);
+    expect(lp).not.toMatch(/web\.url/);
+  });
+  it('the only remaining web.url read in code is the share button, which runs on the UI thread', () => {
+    expect([...codeOnly.matchAll(/web\.url/g)].length).toBe(1);
+    expect(codeOnly.slice(codeOnly.indexOf('private fun doShare'))).toMatch(/web\.url/);
+  });
+});
+
 describe('the App Map surfaces every scan and the chain trigger (owner 2026-12-27)', () => {
   const screen = mobile('shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'AssistantScreen.kt');
   const map = screen.slice(screen.indexOf('val vectorMap = mutableMapOf'), screen.indexOf('\n    )\n', screen.indexOf('val vectorMap = mutableMapOf')));

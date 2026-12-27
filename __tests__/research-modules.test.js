@@ -612,3 +612,66 @@ describe('CSRF, enumeration, password reset, path traversal, known libs', () => 
     expect(libs.detectFromUrls(['/assets/jquery-1.12.4.min.js', 'https://cdn/lodash@4.17.11/lodash.js'])).toMatchObject({ jquery: '1.12.4', lodash: '4.17.11' });
   });
 });
+
+// ── the engagement layer: client engagements, the report, and the retest (2026-12-27) ──
+describe('client engagements, report and retest', () => {
+  let dir, prev;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-eng-'));
+    prev = [process.env.PROFILE_DIR, process.env.DATA_DIR]; process.env.PROFILE_DIR = dir; process.env.DATA_DIR = dir;
+    for (const m of ['../src/recon/engagement', '../src/recon/scope', '../src/recon/targetWorkspace', '../src/recon/report']) delete require.cache[require.resolve(m)];
+    fs.writeFileSync(path.join(dir, 'cluster-apps.json'), '[]');
+  });
+  afterEach(() => { for (const [k, v] of [['PROFILE_DIR', prev[0]], ['DATA_DIR', prev[1]]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('opening an engagement adds its domains to the recon scope; closing takes them back out', () => {
+    const eng = require('../src/recon/engagement'); const scope = require('../src/recon/scope');
+    const e = eng.open({ client: 'Acme BV', domains: ['acme.example', 'https://app.acme.example'], authorisedBy: 'J. Director', window: '2026-12-01..31', allowedTests: ['read-only-recon', 'authenticated', 'nonsense'] });
+    expect(e.id).toMatch(/^eng_/); expect(e.domains).toEqual(['acme.example', 'app.acme.example']); expect(e.allowedTests).toEqual(['read-only-recon', 'authenticated']);
+    expect(scope.check('https://app.acme.example/x').ok).toBe(true);
+    expect(eng.authorises('acme.example', 'authenticated')).toMatchObject({ ok: true, client: 'Acme BV' });
+    expect(eng.authorises('acme.example', 'state-changing').ok).toBe(false);
+    eng.close(e.id);
+    delete require.cache[require.resolve('../src/recon/scope')];
+    expect(require('../src/recon/scope').check('https://app.acme.example/x').ok).toBe(false);
+  });
+  it('an engagement needs a client and at least one domain, and stores no credential field', () => {
+    const eng = require('../src/recon/engagement');
+    expect(() => eng.open({ domains: ['x.example'] })).toThrow(/client/);
+    expect(() => eng.open({ client: 'X' })).toThrow(/domain/);
+    eng.open({ client: 'X', domains: ['x.example'] });
+    expect(fs.readFileSync(eng.file(), 'utf8')).not.toMatch(/password|token|secret|cookie/i);
+  });
+  it('the report groups findings by severity, adds the chains, and renders Markdown', () => {
+    const tw = require('../src/recon/targetWorkspace'); const report = require('../src/recon/report');
+    tw.ingestAuditData('acme.example', { findings: [{ key: 'canary_reflection', cwe: 'CWE-79', title: 'Reflected XSS', severity: 'HIGH', category: 'EXPLOITABLE_VULNERABILITY' }] }, { source: 'gb_audit_canary_reflection' });
+    tw.ingestAuditData('acme.example', { findings: [{ key: 'cookie_no_httponly', title: 'Session cookie readable by scripts', severity: 'MEDIUM', httpOnly: false }] }, { source: 'gb_audit_cookie_isolation' });
+    const r = report.buildReport('acme.example');
+    expect(r.counts).toMatchObject({ HIGH: 1, MEDIUM: 1 });
+    expect(r.findings[0].severity).toBe('HIGH');
+    expect(r.chains.map((c) => c.id)).toContain('session-theft-xss');
+    const md = report.toMarkdown(r);
+    expect(md).toMatch(/# Security audit — acme\.example/);
+    expect(md).toMatch(/## Attack chains/);
+    expect(md).toMatch(/evidence: [0-9a-f]{16}/);
+  });
+  it('the retest marks a finding fixed when a later run of its source no longer has it, still-open when it persists', async () => {
+    const tw = require('../src/recon/targetWorkspace'); const report = require('../src/recon/report');
+    tw.ingestAuditData('acme.example', { findings: [{ key: 'csp', title: 'Missing CSP', severity: 'LOW' }, { key: 'hsts', title: 'Missing HSTS', severity: 'LOW' }] }, { source: 'perimeter' });
+    // the fix: CSP added, HSTS still missing
+    const rt = await report.retest('acme.example', { runTool: () => tw.ingestAuditData('acme.example', { findings: [{ key: 'hsts', title: 'Missing HSTS', severity: 'LOW' }] }, { source: 'perimeter' }) });
+    expect(rt.fixed.map((x) => x.title)).toContain('Missing CSP');
+    expect(rt.stillOpen.map((x) => x.title)).toContain('Missing HSTS');
+  });
+});
+
+describe('engagement wiring', () => {
+  it('opening/closing an engagement is owner-only; listing and report are read; nothing stores credentials', () => {
+    const server = src('server.js');
+    expect(server).toMatch(/app\.post\('\/v1\/engagements', authed, \(req, res\) => \{\s*if \(!isOwner\(req\.client\)\)/);
+    expect(server).toMatch(/app\.delete\('\/v1\/engagements\/:id', authed, \(req, res\) => \{\s*if \(!isOwner\(req\.client\)\)/);
+    expect(server).toMatch(/audit\(req, 'engagement\.open'/);
+    const tools = src('operator/tools.js');
+    for (const t of ['gb_engagements', 'gb_report', 'gb_retest']) expect(tools).toContain(`R('${t}'`);
+  });
+});

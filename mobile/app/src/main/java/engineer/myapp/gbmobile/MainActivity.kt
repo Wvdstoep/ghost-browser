@@ -1999,7 +1999,10 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
 
     /** Live context handed to the agent each turn: the tab it actually controls right now. */
     private fun agentTabContext(): String {
-        val u = if (this::web.isInitialized) (web.url ?: "") else ""
+        // lastUrl (a cached @Volatile), NOT web.url: AgentCore calls this on the agent's worker thread, and a WebView
+        // getter off the UI thread throws "all WebView methods must be called on the same thread" (owner 2026-12-27,
+        // on-device model). currentUrl() already uses lastUrl for the same reason.
+        val u = lastUrl
         val p = vm.currentProfile.value ?: "default"
         return "CURRENT TAB: ${u.ifBlank { "(home)" }} — profile \"$p\". This is a REAL browser tab; the user " +
             "may already be signed in here. Reach the user's own accounts through THIS tab (browser_*), not the cluster."
@@ -2229,7 +2232,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 // The ON-DEVICE profiles on THIS phone (each its own cookies/login) + the current tab.
                 val arr = JSONArray(); for (p in (vm.profiles.value ?: emptyList())) arr.put(p)
                 val cur = vm.currentProfile.value ?: "default"
-                val u = if (this::web.isInitialized) (web.url ?: "") else ""
+                val u = lastUrl   // not web.url: runAgentTool runs on the agent worker thread (WebView is UI-thread only)
                 JSONObject().put("profiles", arr).put("active", cur)
                     .put("currentTab", JSONObject().put("url", u).put("profile", cur)).toString()
             }

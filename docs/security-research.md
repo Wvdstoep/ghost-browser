@@ -258,6 +258,24 @@ One scope and authorisation policy enforced where requests are made; read-only b
 state-changing tests; evidence that is redacted and tamper-evident; regression testing between runs;
 independent validation before a finding is called confirmed.
 
+## Auditing a client
+
+An engagement is a named client, a signed permission to test named domains in a window, and a report — not a scan.
+
+- **Engagement record** (`engagement.js`, owner-only): the client, the domains they authorised (which enter the recon
+  scope, so every audit is held to them), who authorised it, the window, a contact, and which kinds of test are
+  allowed (read-only recon, authenticated, state-changing). Opening one is `POST /v1/engagements`; closing it takes
+  its domains back out of scope. **No test-account credentials are stored** — they are passed to each audit call and
+  never written to disk.
+- **The report** (`report.js`): `gb_report` / `GET /v1/engagements/:id/report` assembles everything kept for a
+  target — every tool's findings, the attack chains over them with their containment, the scorecard — into an
+  executive summary, findings by severity with evidence hashes, and a Markdown rendering to hand over.
+- **The retest** (`gb_retest`): after the client fixes things and the audits are re-run, it produces the
+  fixed / still-open document by comparing the two latest runs of each tool; `gb_verify_fix` does one finding.
+
+What still needs a person, by design: the signed rules-of-engagement document itself, and MFA / recovery flows
+(they need the second factor). What is deliberately not built: a stored test-credential vault.
+
 ## How to contribute
 
 1. Pick an item above or propose one in [GitHub Issues](https://github.com/Wvdstoep/ghost-browser/issues).

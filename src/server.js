@@ -2020,6 +2020,29 @@ app.delete('/v1/recon/scope', authed, (req, res) => {
   res.json({ declared: reconScope.remove(gone) });
 });
 
+/*
+ * CLIENT ENGAGEMENTS (audit-as-a-service, 2026-12-27). Opening one adds its domains to the recon scope, so only the
+ * signed-in owner may open or close one — the same gate as the scope itself. Listing and the report are read-only and
+ * stay on the authed routes / operator. No test-account credentials are stored (engagement.js).
+ */
+const engagement = require('./recon/engagement');
+app.get('/v1/engagements', authed, (req, res) => res.json({ engagements: engagement.list() }));
+app.post('/v1/engagements', authed, (req, res) => {
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can open an engagement, from the console' });
+  try { const e = engagement.open(req.body || {}, req.client.owner); audit(req, 'engagement.open', { target: e.id, detail: { client: e.client, domains: e.domains, allowedTests: e.allowedTests } }); res.json(e); }
+  catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+app.delete('/v1/engagements/:id', authed, (req, res) => {
+  if (!isOwner(req.client)) return res.status(403).json({ error: 'only the signed-in owner can close an engagement, from the console' });
+  try { const e = engagement.close(req.params.id); audit(req, 'engagement.close', { target: e.id, detail: { client: e.client } }); res.json(e); }
+  catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+app.get('/v1/engagements/:id/report', authed, (req, res) => {
+  const eng = engagement.get(req.params.id); if (!eng) return res.status(404).json({ error: 'no such engagement' });
+  const report = require('./recon/report').buildReport(req.query.target || (eng.domains[0] ? 'https://' + eng.domains[0] : ''), { engagement: eng });
+  res.json({ report, markdown: require('./recon/report').toMarkdown(report) });
+});
+
 app.post('/v1/recon/scan', authed, async (req, res) => {
   try {
     const target = req.body?.target || req.query?.target;

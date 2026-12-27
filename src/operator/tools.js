@@ -410,6 +410,17 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       finally { await pool.close(s.sessionId, 'recon done').catch(() => {}); }
     }, { repeatable: true });
 
+  R('gb_engagements', 'CLIENT ENGAGEMENTS: list the open and closed audit engagements (client, authorised domains, window, allowed test types). Read-only; the owner opens and closes an engagement from the console.',
+    obj({}), async () => ({ engagements: ctx.recon.listEngagements() }), { repeatable: true });
+
+  R('gb_report', 'CLIENT REPORT: assemble everything kept for a target into a report (executive summary, findings by severity with evidence hashes, attack chains with containment) and its Markdown. engagementId ties it to a client. Read-only.',
+    obj({ target: { type: 'string' }, engagementId: { type: 'string' } }, ['target']),
+    async ({ target, engagementId }) => { const eng = engagementId ? ctx.recon.getEngagement(engagementId) : null; const report = ctx.recon.buildReport(target, { engagement: eng }); return { report, markdown: require('../recon/report').toMarkdown(report) }; }, { repeatable: true });
+
+  R('gb_retest', 'RETEST: after re-running a target\'s audits, compare with what was found before and produce the fixed / still-open document. Re-run the relevant audits first (or use gb_verify_fix for one finding); this compares the two latest runs of each source.',
+    obj({ target: { type: 'string' } }, ['target']),
+    async ({ target }) => ctx.recon.retestTarget(target), { repeatable: true });
+
   R('gb_verify_fix', 'RECOVERY VERIFICATION: after a fix, run the same audit tool again, then ask this whether ONE finding (title fragment or fingerprint) is gone in the latest run of that tool: verified-fixed, still-present, came-back, or not-rescanned.',
     obj({ target: { type: 'string' }, finding: { type: 'string' }, source: { type: 'string', description: 'tool name; default: the tool that found it' } }, ['target', 'finding']),
     async ({ target, finding, source }) => ctx.recon.verifyFix(target, { finding, source: source || '' }), { repeatable: true });
