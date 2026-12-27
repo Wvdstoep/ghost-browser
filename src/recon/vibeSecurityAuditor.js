@@ -70,6 +70,13 @@ function httpRequest(urlStr, options = {}) {
 /**
  * Audits client-side HTML and bundles for exposed sensitive secrets
  */
+function isPlaceholder(m) {
+  const v = String(m).replace(/^[a-z]+_(live|test)_/i, '');
+  if (/example|your|placeholder|changeme|dummy|redacted/i.test(v)) return true;
+  const counts = {}; for (const ch of v) counts[ch] = (counts[ch] || 0) + 1;
+  return v.length >= 8 && Math.max(...Object.values(counts)) / v.length > 0.6;
+}
+
 function auditSecretExposure(content) {
   if (!content || typeof content !== 'string') return [];
 
@@ -83,7 +90,9 @@ function auditSecretExposure(content) {
 
   const leaks = [];
   for (const p of secretPatterns) {
-    const matches = content.match(p.regex);
+    /* A documentation placeholder is not a leak (2026-12-27, found by the labelled corpus): a value that is mostly one
+       repeated character (sk_live_XXXXXXXX...) or says "example"/"your" is skipped. */
+    const matches = (content.match(p.regex) || []).filter((m) => !isPlaceholder(m));
     if (matches && matches.length > 0) {
       leaks.push({
         title: `Exposed ${p.name} in Client-Side Code`,

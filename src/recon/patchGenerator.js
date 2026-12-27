@@ -12,7 +12,18 @@
  * @param {string} vulnType - 'XSS_REFLECTION' | 'DOM_XSS' | 'BROKEN_AUTH' | 'VERB_TAMPERING' | 'CORS_MISCONFIG'
  * @param {object} details - Contextual details (parameter, endpoint, etc.)
  */
+/*
+ * ILLUSTRATIVE, NOT READY TO MERGE (2026-12-27). These are template diffs against example file names (routes/search.js,
+ * components/Viewer.jsx): they show the shape of the fix, not a patch for the audited code. Every patch now says so in
+ * its first line, so nobody applies one as if it were made for their repository.
+ */
+const ILLUSTRATIVE = '# Illustrative fix: the file names and code are an example of the change, adapt it to your own code before use.\n';
 function generateRemediationPatch(vulnType, details = {}) {
+  const p = templatePatch(vulnType, details);
+  return p ? ILLUSTRATIVE + p : p;
+}
+
+function templatePatch(vulnType, details = {}) {
   switch (vulnType) {
     case 'XSS_REFLECTION': {
       const param = details.parameter || 'query';

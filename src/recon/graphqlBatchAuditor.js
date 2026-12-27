@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * graphqlBatchAuditor.js — GraphQL Batching & Alias Amplification Auditor (CWE-400)
  *
@@ -84,7 +85,7 @@ async function auditGraphQLBatchAmplification(targetUrl, options = {}) {
 
   let activeGraphqlEndpoint = null;
 
-  for (const ep of candidateEndpoints) {
+  for (const ep of withGivenPath(u, candidateEndpoints)) {
     const fullUrl = `${origin}${ep.startsWith('/') ? ep : '/' + ep}`;
 
     // 1. Basic Introspection / Endpoint Existence Probe

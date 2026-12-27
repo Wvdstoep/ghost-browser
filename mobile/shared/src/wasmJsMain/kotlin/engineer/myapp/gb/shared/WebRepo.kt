@@ -460,6 +460,30 @@ class WebRepo(private val scope: CoroutineScope, val st: WebState) {
     }
     fun deleteFile(id: String) = scope.launch { api("DELETE", "/v1/files/$id"); loadDownloads() }
 
+    /* Settings ▸ Security (2026-12-27): the audit log, sign-ins and the scope, read from this cluster browser. */
+    fun loadSecurity(sec: SecurityUi) = scope.launch {
+        val a = jparse(api("GET", "/v1/audit?limit=30"))
+        if (a == null || a.hasError()) { sec.error.value = "Could not read the audit log: " + (a.str("error").ifBlank { "not signed in?" }); sec.loaded.value = true; return@launch }
+        val v = a.obj("verify"); val anch = v.obj("anchored")
+        val anchOk = (anch?.get("ok") as? kotlinx.serialization.json.JsonPrimitive)?.let { if (it.isString) null else it.content.toBooleanStrictOrNull() }
+        sec.chainOk.value = v.bool("ok") && anchOk != false
+        sec.chainLine.value = (if (v.bool("ok")) "Chain verifies" else "Chain broken at #" + v.str("brokenAt")) + " · " + v.int("entries") + " entries" +
+            (if (anch != null) " · anchors " + (when (anchOk) { true -> "match"; false -> "DO NOT match"; else -> "n/a" }) else "")
+        sec.lastHash.value = v.str("last")
+        sec.entries.value = (a.arr("entries")?.objs() ?: emptyList()).map { e -> val ac = e.obj("actor")
+            AuditEntryUi(e.int("seq"), e.str("at").replace('T', ' ').take(16), e.str("action"), e.str("outcome"),
+                listOf(ac.str("owner"), ac.str("via")).filter { it.isNotBlank() }.joinToString(" · "), e.str("target")) }
+        val now = currentTimeMillisCompat()
+        sec.devices.value = (jparse(api("GET", "/v1/device/tokens")).arr("devices")?.objs() ?: emptyList()).map { d -> val last = d.long("lastUsedAt")
+            SecurityDeviceUi(d.str("deviceId"), d.str("name"), when (d.str("scope")) { "node" -> "machine"; "connector" -> "connector"; else -> "phone" },
+                if (last <= 0) "" else ((now - last) / 86_400_000L).let { if (it < 1) "today" else "$it days ago" }) }
+        val sc = jparse(api("GET", "/v1/recon/scope"))
+        sec.scopeDomains.value = (sc.arr("declared")?.objs() ?: emptyList()).map { it.str("domain") }
+        sec.ownApps.value = (sc.arr("ownApps") ?: kotlinx.serialization.json.JsonArray(emptyList())).mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        sec.error.value = ""; sec.loaded.value = true
+    }
+    fun revokeDevice(sec: SecurityUi, id: String) = scope.launch { api("DELETE", "/v1/device/tokens/" + encodeUri(id)); loadSecurity(sec) }
+
     // ── Assistant (thin client; the agent lives on the cluster) ───────────────────────────────────
     private var chatId = ""
     private var polling = false
@@ -607,3 +631,6 @@ class WebRepo(private val scope: CoroutineScope, val st: WebState) {
         onRefreshChats = { refreshChats() }, onSettings = openSettings, onClose = {}, onOpenUrl = openUrl, onConnect = openSettings,
     )
 }
+
+/** encodeURIComponent, for an id put in a path (Settings ▸ Security revoke). */
+fun encodeUri(s: String): String = js("encodeURIComponent(s)")

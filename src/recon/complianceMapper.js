@@ -82,8 +82,13 @@ function mapFindingToCompliance(finding) {
 
   const controls = (cweKey && COMPLIANCE_MAP[cweKey]) ? COMPLIANCE_MAP[cweKey] : defaultMapping;
 
+  /* WHAT THE MAPPING RESTS ON (2026-12-27): a finding without a known CWE got the generic controls as if they were its
+     mapping. It still gets them, labelled as a generic starting point rather than a mapping of this weakness. */
+  const basis = (cweKey && COMPLIANCE_MAP[cweKey]) ? 'cwe' : 'generic';
   return {
     cwe: cweKey || 'N/A',
+    basis,
+    ...(basis === 'generic' ? { note: 'No CWE-specific mapping: these are generic application-security controls, not a mapping of this finding.' } : {}),
     soc2: controls.soc2,
     iso27001: controls.iso27001,
     pciDss: controls.pciDss

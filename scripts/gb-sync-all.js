@@ -48,6 +48,40 @@ function recorderIdentity(ns) {
       roleRef: { kind: 'Role', name: 'ghost-browser-recorder', apiGroup: 'rbac.authorization.k8s.io' } },
   ];
 }
+/*
+ * THE SAME RULE ON AN OWNED CLUSTER (2026-12-27). The platform cluster enforces "the browser's account may create only
+ * a recorder Job" with Kyverno (gitops gb-recorder-jobs); owned clusters have no Kyverno, but every one runs
+ * Kubernetes with ValidatingAdmissionPolicy (GA since 1.30). This is that rule in CEL, kept equivalent to the Kyverno
+ * one: label, no token, the browser's account, release image, no command/args/envFrom/secret env, not privileged,
+ * no host namespaces, no init containers, emptyDir volumes only.
+ */
+const ADMISSION_NAME = 'gb-recorder-jobs';
+function recorderAdmission() {
+  const tpl = 'object.spec.template.spec';
+  return [
+    { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicy', metadata: { name: ADMISSION_NAME, labels: { 'app.kubernetes.io/part-of': 'ghost-browser' } },
+      spec: {
+        failurePolicy: 'Fail',
+        matchConstraints: { resourceRules: [{ apiGroups: ['batch'], apiVersions: ['v1'], operations: ['CREATE', 'UPDATE'], resources: ['jobs'] }] },
+        matchConditions: [{ name: 'from-the-browser-account', expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':ghost-browser')" }],
+        validations: [
+          { expression: "has(object.metadata.labels) && 'app' in object.metadata.labels && object.metadata.labels['app'] == 'ghost-browser-recorder'", message: 'only the recorder Job (label app=ghost-browser-recorder)' },
+          { expression: `has(${tpl}.automountServiceAccountToken) && ${tpl}.automountServiceAccountToken == false`, message: 'a recorder Job carries no service-account token' },
+          { expression: `!has(${tpl}.serviceAccountName) || ${tpl}.serviceAccountName == 'ghost-browser'`, message: "only the browser's own account" },
+          { expression: `(!has(${tpl}.hostNetwork) || !${tpl}.hostNetwork) && (!has(${tpl}.hostPID) || !${tpl}.hostPID) && (!has(${tpl}.hostIPC) || !${tpl}.hostIPC)`, message: 'no host namespaces' },
+          { expression: `!has(${tpl}.initContainers) || size(${tpl}.initContainers) == 0`, message: 'no init containers' },
+          { expression: `${tpl}.containers.all(c, c.image.startsWith('wvdstoep/ghost-browser:v') && !has(c.command) && !has(c.args) && !has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))) && (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))`, message: 'the release image as built: no command, no secret in env, not privileged' },
+          { expression: `!has(${tpl}.volumes) || ${tpl}.volumes.all(v, has(v.emptyDir))`, message: 'emptyDir volumes only' },
+        ],
+      } },
+    { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicyBinding', metadata: { name: ADMISSION_NAME, labels: { 'app.kubernetes.io/part-of': 'ghost-browser' } },
+      spec: { policyName: ADMISSION_NAME, validationActions: ['Deny'] } },
+  ];
+}
+function ensureRecorderAdmission(prefix, run) {
+  run([...prefix, 'apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: recorderAdmission() }));
+}
+
 function ensureRecorderIdentity(ns, prefix, run) {
   if (!/^[a-z0-9-]{1,63}$/.test(ns)) throw new Error('Invalid namespace');
   run([...prefix, 'apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: recorderIdentity(ns) }));
@@ -67,10 +101,16 @@ function syncAll(image, run, log = console.log, importImage = null, { state = nu
   if (!/^wvdstoep\/ghost-browser:v\d+$/.test(image)) throw new Error('Invalid release image');
   const root = JSON.parse(run(['get', 'deployments', '-A', '-o', 'json'])).items;
   let failed = false;
+  const admitted = new Set();
   function sync(items, prefix = [], source = null) {
     for (const dep of items) {
       const container = dep.spec.template.spec.containers.find(c => c.name === 'ghost-browser' && /^wvdstoep\/ghost-browser:/.test(c.image));
       if (!container || dep.spec.replicas === 0) continue;
+      // An owned cluster carries the recorder-Job admission rule (no Kyverno there); a small apply, every pass, any hour.
+      if (prefix.length && !admitted.has(prefix.join(' '))) {
+        admitted.add(prefix.join(' '));
+        try { ensureRecorderAdmission(prefix, run); } catch (e) { log(`${prefix[1] || 'cluster'}: admission rule not applied yet: ${String(e.message || e).slice(0, 160)}`); }
+      }
       // A browser still on the namespace's `default` account moves to its own in the same roll (recorderIdentity).
       const needsIdentity = dep.spec.template.spec.serviceAccountName !== GB_SERVICE_ACCOUNT;
       if (container.image === image && !needsIdentity && (!source || dep.status?.availableReplicas > 0)) continue;
@@ -236,12 +276,14 @@ if (require.main === module) {
     const fs = require('node:fs');
     const stateFile = process.env.GB_SYNC_STATE || require('node:path').join(require('node:os').homedir(), '.gb-sync-state.json');
     let state = {}; try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { state = {}; }
-    // Owned clusters pull the release themselves, at night (GB_NESTED_HOURS="1-6", "0-24" = any time).
-    const hours = String(process.env.GB_NESTED_HOURS || '1-6').split('-').map(Number);
-    const nestedHours = hours.length === 2 && hours.every(Number.isFinite) ? hours : [1, 6];
+    // Owned clusters pull the release themselves. IMMEDIATELY by default (owner 2026-12-27: every release reaches every
+    // browser at once, no night window). The cluster pulls the signed image itself (prePullImage), nothing streams
+    // through the platform's disk, and the cron pass still skips a busy server. GB_NESTED_HOURS="1-6" brings a window back.
+    const hours = String(process.env.GB_NESTED_HOURS || '0-24').split('-').map(Number);
+    const nestedHours = hours.length === 2 && hours.every(Number.isFinite) ? hours : [0, 24];
     const ok = syncAll(process.argv[2], run, console.log, prePullImage, { state, nestedHours });
     try { fs.writeFileSync(stateFile, JSON.stringify(state, null, 1)); } catch (e) { console.error(`backoff state not saved: ${e.message}`); }
     if (!ok) process.exitCode = 1;
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { syncAll, recorderIdentity, ensureRecorderIdentity, GB_SERVICE_ACCOUNT, syncRegistryCredentials, importHostedImage, prePullImage, transferWhy, pullWhy, backoffMs };
+module.exports = { syncAll, recorderAdmission, ensureRecorderAdmission, recorderIdentity, ensureRecorderIdentity, GB_SERVICE_ACCOUNT, syncRegistryCredentials, importHostedImage, prePullImage, transferWhy, pullWhy, backoffMs };

@@ -131,4 +131,9 @@ module.exports = {
   evaluateTokenSamples: require('./tokenRandomnessAuditor').evaluateSamples,
   auditWebauthn: require('./webauthnAuditor').auditWebauthn,
   evaluateBrowserBehavior: require('./browserBehaviorAuditor').evaluate,
+  auditSessionLifecycle: require('./sessionLifecycleAuditor').auditSessionLifecycle,
+  auditSseStreams: require('./sseAuditor').auditSseStreams,
+  auditRefreshTokens: require('./refreshTokenAuditor').auditRefreshTokens,
+  auditUploads: require('./uploadAuditor').auditUploads,
+  auditDataRetention: require('./dataRetentionAuditor').auditDataRetention,
 };

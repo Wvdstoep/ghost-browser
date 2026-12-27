@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * polyglotSstiAuditor.js — Mathematical Polyglot SSTI Fingerprinting Engine (CWE-1336)
  *
@@ -116,7 +117,7 @@ async function auditPolyglotSsti(targetUrl, options = {}) {
 
   /* The page it was ASKED about comes first (2026-12-27, found by the labelled corpus): only the origin was used, so
      the exact URL given was never tested unless a harvest happened to find it. */
-  if (u.pathname && u.pathname !== '/') candidateEndpoints = [u.pathname, ...candidateEndpoints.filter((e) => e !== u.pathname)];
+  candidateEndpoints = withGivenPath(u, candidateEndpoints);
 
   // Deduplicate and take top 6 endpoints
   const endpointsToTest = Array.from(new Set(candidateEndpoints)).slice(0, 6);

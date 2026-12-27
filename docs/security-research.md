@@ -23,29 +23,29 @@ All recon tools are for systems you own or are allowed to test. Ghost Browser en
                        /      •      \ Hashed, expiring tokens; anchored hash-chained audit log
                       /       •       \ Signed images, non-root, no debug port, sealed model adapters
                      /        •        \ DNS, CT-log subdomains, TLS, banners, fingerprints, headers
-                    /         •         \ SSTI, JWT, reflection, rate limits (measured on the corpus)
+                    /         •         \ SSTI, SQLi timing, JWT, XSS, access, cache, GraphQL (corpus)
                    /          •          \ OAuth/OIDC, cookie isolation, passkeys, session randomness
                   /           •           \ Policy quality, API version downgrade, in-browser behaviour
                  /            •            \ Prompt-injection and memory-poisoning probes for an app's AI
-                /             •             \ Attack chains, regressions, labelled corpus: 0 misses, 1 FP
-               /              •              \ Implemented, tests still to come (Part 2): DOM audit, access
-              /               •               \   control, SQLi timing, SSRF/OAST, smuggling, cache deception,
-             /                •                \   GraphQL, OpenAPI, takeover, prototype gadgets
+                /             •             \ Attack chains, regressions, labelled corpus: 80 cases, 0 errors
+               /              •              \ Implemented, not in the corpus yet (Part 2): DOM audit, two-
+              /               •               \   session access control, OAST, smuggling, second-order,
+             /                •                \   GraphQL batching, takeover, prototype gadgets
 ~~~~~~~~~~~~~/~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\~~~~~~ (waterline)
-             \ BELOW THE WATERLINE: the research roadmap                           /
-             \ [x] done  [~] partly done  [ ] planned  [-] not a browser's job     /
-             \ [~] A. AI agents as a target (probes done; agent-to-agent open)     /
-             \ [~] B. Identity & sessions (cookies, OIDC, passkeys done)           /
-             \ [~] C. Browser & endpoint (page behaviour done; downloads open)     /
-             \ [-] D. Infrastructure (own deployment done; others' clusters: no)   /
-             \ [~] E. Modern protocols (policies, API versions done; WASM open)    /
-             \ [~] F. Data & cryptography (session randomness done)                /
-             \ [~] G. AI infrastructure (adapter integrity done; RAG tests open)   /
-             \ [~] H. Detection & response (chains, regressions, corpus done)      /
-             \ [x] I. Self-protection (S1-S25)                                     /
-             \ Foundation: one scope policy, read-only by default, redacted and    /
-             \ tamper-evident evidence, regression tests, independent validation   /
-              \____________________________________________________________________/
+             \ BELOW THE WATERLINE: the research roadmap                            /
+             \ [x] done  [~] partly done  [ ] planned  [-] not a browser's job      /
+             \ [x] A. AI agents as a target (injection, memory, relay, persona)     /
+             \ [x] B. Identity & sessions (MFA needs a person, by design)           /
+             \ [x] C. Browser & endpoint (page, downloads, clipboard, workers)      /
+             \ [-] D. Infrastructure (own deployment done; others' clusters: no)    /
+             \ [x] E. Modern protocols (policies, API, SSE, uploads)                /
+             \ [~] F. Data & crypto (randomness, deletion; infra-side open)         /
+             \ [x] G. AI infrastructure (adapters sealed, cross-tenant retrieval)   /
+             \ [x] H. Detection & response (chains, containment, verify, corpus)    /
+             \ [x] I. Self-protection (S1-S25)                                      /
+             \ Foundation: one scope policy, read-only by default, redacted and     /
+             \ tamper-evident evidence, regression tests, independent validation    /
+              \______________________________________________________________________/
 ```
 
 The tables below say, per item, what is implemented, tested, gated in the release pipeline and validated live.
@@ -113,16 +113,16 @@ reporting (advisories, compliance mapping). Probes are designed to be non-destru
 | Technology | Framework and server fingerprints | `techFingerprint.js` | yes: `recon.test.js` |
 | Sensitive files | Exposed configuration and backup paths, SPA soft-404 aware | `sensitiveFiles.js` | yes: `recon.test.js` |
 | Crawling | Rendered SPA crawl, route and API extraction | `deepSpiderPipeline.js`, `endpointHarvester.js`, `semanticRouter.js` | spider yes; others no |
-| Reflection / XSS | Unique canary markers traced into DOM sinks | `canaryAuditor.js`, `domAuditor.js` | reflection analysis yes: `recon-corpus.test.js` (one known false positive); DOM audit no |
-| Access control | Unauthenticated mutations, BOLA/IDOR matrix, two-session cross-tenant checks | `authMatrixAuditor.js`, `dualSessionAuditor.js`, `bolaLifecyclePipeline.js` | no |
+| Reflection / XSS | Unique canary markers traced into DOM sinks | `canaryAuditor.js`, `domAuditor.js` | reflection analysis yes: `recon-corpus.test.js`; DOM audit no |
+| Access control | Unauthenticated mutations, BOLA/IDOR matrix, two-session cross-tenant checks | `authMatrixAuditor.js`, `dualSessionAuditor.js`, `bolaLifecyclePipeline.js` | unauthenticated access yes: `recon-corpus.test.js`; two-session and lifecycle no |
 | Business logic | Negative quantities, client-side price fields, coupon races | `businessLogicAuditor.js` | yes: `recon.test.js` |
 | Tokens | JWT expiry, `alg: none`, RSA-to-HMAC key confusion | `jwtAuditor.js`, `jwtKeyConfusionAuditor.js` | JWT audit yes: `recon-corpus.test.js`; key confusion no |
 | OAuth | PKCE downgrade, redirect-URI boundaries, state handling | `oauthPkceAuditor.js` | no |
-| Injection | Timing-differential SQLi, second-order stored injection, polyglot SSTI | `sqliTimingAuditor.js`, `secondOrderAuditor.js`, `polyglotSstiAuditor.js` | SSTI yes: `recon-corpus.test.js`; others no |
+| Injection | Timing-differential SQLi, second-order stored injection, polyglot SSTI | `sqliTimingAuditor.js`, `secondOrderAuditor.js`, `polyglotSstiAuditor.js` | SSTI and SQL timing yes: `recon-corpus.test.js`; second-order no |
 | Client-side | Prototype-pollution gadgets | `prototypeGadgetAuditor.js` | no |
-| SSRF | Out-of-band callbacks, cloud-metadata reachability | `oastAuditor.js`, `cloudMetadataAuditor.js` | no |
-| Protocols & cache | Request smuggling (CL.TE / TE.CL), web cache deception, WebSocket origin checks | `httpSmugglingAuditor.js`, `webCacheAuditor.js`, `cswshAuditor.js` | no |
-| APIs | GraphQL introspection, depth and batching; OpenAPI schema fuzzing; mass assignment | `graphqlAuditor.js`, `graphqlBatchAuditor.js`, `openapiFuzzer.js`, `massAssignmentAuditor.js` | no |
+| SSRF | Out-of-band callbacks, cloud-metadata reachability | `oastAuditor.js`, `cloudMetadataAuditor.js` | cloud metadata yes: `recon-corpus.test.js`; out-of-band no |
+| Protocols & cache | Request smuggling (CL.TE / TE.CL), web cache deception, WebSocket origin checks | `httpSmugglingAuditor.js`, `webCacheAuditor.js`, `cswshAuditor.js` | cache deception and WebSocket origin yes: `recon-corpus.test.js`; smuggling no |
+| APIs | GraphQL introspection, depth and batching; OpenAPI schema fuzzing; mass assignment | `graphqlAuditor.js`, `graphqlBatchAuditor.js`, `openapiFuzzer.js`, `massAssignmentAuditor.js` | GraphQL, OpenAPI and mass assignment yes: `recon-corpus.test.js`; batch amplification no |
 | Takeover | Dangling DNS and cloud buckets | `subdomainTakeoverAuditor.js` | no |
 | Supply chain | Unclaimed internal package names | `dependencyConfusionAuditor.js` | no |
 | Reporting | Advisories, grade, compliance mapping, screenshots as proof, suggested patches | `advisory.js`, `complianceMapper.js`, `visualProof.js`, `patchGenerator.js` | advisory and proof yes; others no |
@@ -136,17 +136,27 @@ reporting (advisories, compliance mapping). Probes are designed to be non-destru
 | API versions | An older API version answering without the login the current one requires | `apiVersionAuditor.js` (2026-12-27) | yes: both |
 | Session randomness | Anonymous session identifiers that repeat, count up, share a prefix or carry too little randomness | `tokenRandomnessAuditor.js` (2026-12-27) | yes: both |
 | Passkeys | Related origins whose passkeys a site accepts, and its passkey endpoints | `webauthnAuditor.js` (2026-12-27) | yes: both |
+| Refresh tokens | Rotation and reuse detection, with a test account's refresh token | `refreshTokenAuditor.js` (2026-12-27) | yes: both |
+| Uploads | Inert test files (SVG, HTML, double extension, type confusion, "../" name) and how each is served back | `uploadAuditor.js` (2026-12-27) | yes: both |
+| Data after deletion | With a test account the owner allows to be deleted: the session, records, files, export and sign-in after the app's own delete | `dataRetentionAuditor.js` (2026-12-27) | yes: both |
+| Source audits | Prototype-pollution gadget chains and dependency confusion in a project placed in the code-audit folder (nothing outside it is read) | `prototypeGadgetAuditor.js`, `dependencyConfusionAuditor.js`, `codeRoot.js` | gadget chains yes: `recon-corpus.test.js` |
 | In-browser behaviour | Requests to the visitor's own network (aborted before they leave), site-wide service workers, WebRTC | `browserBehaviorAuditor.js` (2026-12-27) | evaluation yes: `research-modules.test.js` |
 
 **What these results are and are not.**
 
 - A finding is a lead with evidence, not a confirmed vulnerability. Confirm it before reporting it.
-- **Measured on the labelled corpus** (`recon-corpus.test.js`, 2026-12-27): 28 known cases across 12 modules, each a
-  local server or fixed input known to be vulnerable or safe. Result: 14 of 14 vulnerable cases found (no misses),
-  13 of 14 safe cases left alone, **1 false positive** (the reflection analysis judges a script-block string unsafe
-  even when its delimiter is escaped). The corpus runs in the release pipeline, so these numbers stay true. It is a
-  synthetic corpus: it measures the modules on the cases it holds, not on the internet at large, and it does not yet
-  cover about 25 modules.
+- **Measured on the labelled corpus** (`recon-corpus.test.js`): 80 known cases across 34 modules, each a local
+  server, a real Chromium page, a source tree or a fixed input known to be vulnerable or safe. Result on 2026-12-27:
+  **40 of 40 vulnerable cases found, 40 of 40 safe cases left alone**. Getting there fixed what the corpus found:
+  nine auditors ignored the path of the URL they were given; the JWT key-confusion probe signed with a placeholder key
+  instead of the target's own public key, so it never tried the attack it is named after; and five judged safe things
+  as findings (a script string escaped for its own quotes, every single-page app on the sensitive-path probe,
+  documentation placeholders for secret keys, grid code as a prototype-pollution source, a shared record read by two
+  accounts as cross-tenant access). The corpus runs in the release pipeline with these numbers pinned. It is
+  synthetic: it measures the modules on the cases it holds, not on the internet at large. Not in it, and why: request
+  smuggling (a local server cannot be made to desync like a real proxy chain), out-of-band callbacks (need an
+  external callback server), subdomain takeover (needs a DNS zone), dependency confusion (asks the public npm
+  registry), and the composite pipelines that chain the modules above.
 - An attack chain is a hypothesis built from other findings. It is never a finding by itself.
 - Subdomain discovery finds what certificate logs and the methods above reveal; it is not complete enumeration.
 - Suggested `curl` commands and patches are starting points. Review and test them before use.
@@ -171,8 +181,8 @@ agent; persistent memory poisoning; one agent steering another; agents impersona
 steps chained into a harmful outcome; context and secret exfiltration through a model; goal hijacking.
 A prompt-injection finding counts as high severity only when it is shown to cause a privileged action.
 *Status:* probes and judge for an app's own AI feature done, including memory poisoning judged in a new
-conversation (`promptInjectionAuditor.js`); the agent places the probes. Ghost Browser's own resistance: Part 1
-(S7, S8, S22). Open: agent-to-agent trust and impersonation tests.
+conversation, agent-to-agent relay and impersonation (`promptInjectionAuditor.js`); the agent places the probes.
+Ghost Browser's own resistance: Part 1 (S7, S8, S22).
 
 ### B. Identity, authentication and sessions
 Session fixation and rotation; refresh-token reuse and revocation; passkey registration, recovery and removal;
@@ -181,7 +191,10 @@ partitioning and SameSite boundaries; OAuth/OIDC issuer, audience, nonce and tok
 surviving logout or role removal; session-reuse indicators.
 *Status:* cookie isolation (27), OAuth/OIDC configuration (28), passkey related origins and endpoints (23) and
 session identifier randomness done; session invalidation after a password change was already covered by
-`sessionProbe.js`. Open: refresh-token reuse, MFA and recovery flows (these need test accounts on the target).
+`sessionProbe.js`; session fixation and sessions surviving logout with an owner-supplied test account
+(`sessionLifecycleAuditor.js`); refresh-token rotation and reuse detection (`refreshTokenAuditor.js`). Not automated
+on purpose: MFA and account recovery need the person holding the second factor; a login that asks for one is
+reported and nothing is concluded.
 
 ### C. Browser and endpoint
 Extension permissions; process isolation; clipboard leakage; download and file-type deception; profile
@@ -189,7 +202,8 @@ isolation; local-network access from web pages; DNS rebinding; WebRTC address di
 persistence; exposed debugging and automation endpoints.
 *Status:* local-network access, service workers and WebRTC on a target page done (`browserBehaviorAuditor.js`);
 for Ghost Browser itself: no debugging port is opened (S13), throwaway sessions are discarded (S24), navigation
-and fetches are held to the public internet (S5, S6). Open: download and file-type deception, clipboard.
+and fetches are held to the public internet (S5, S6). Downloads started without a click (and disguised as documents)
+and clipboard writes without a gesture are reported by the same page audit.
 
 ### D. Infrastructure
 Kubernetes RBAC escalation; container isolation; secret exposure; CI/CD and build provenance; IaC
@@ -202,34 +216,37 @@ detection, cloud IAM and control-plane abuse are left to infrastructure tools an
 WebAssembly boundaries; WebTransport and WebRTC signalling authorisation; Server-Sent Events leakage; cache
 isolation between users; CDN origin trust; parser differentials between proxies and servers; API version
 downgrade; upload-pipeline handling; COOP/COEP/CORP, Permissions-Policy and CSP interaction.
-*Status:* policy quality (60) and API version downgrade (58) done. Open: WebAssembly, WebTransport, Server-Sent
-Events and upload pipelines.
+*Status:* policy quality (60), API version downgrade (58) and event streams that answer without a login (54,
+`sseAuditor.js`) and upload pipelines (59, `uploadAuditor.js`) done; WebAssembly and WebTransport use is listed
+by the page audit.
 
 ### F. Data and cryptography
 Key lifecycle; weak randomness; data kept after deletion or logout; cross-tenant leakage; database
 permissions; weak algorithms and certificate handling; backup encryption.
-*Status:* session identifier randomness (62) done; TLS covered by `tlsAuditor.js`. Open: retention after logout
-(needs test accounts).
+*Status:* session identifier randomness (62) and data kept after deletion (63, `dataRetentionAuditor.js`, with a
+test account the owner allows to be deleted) done; TLS covered by `tlsAuditor.js`. Open: key lifecycle, database
+permissions and backup encryption, which need access to the target's infrastructure rather than its web surface.
 
 ### G. AI infrastructure
 Model and adapter supply chain; training-data poisoning; retrieval and vector-store authorisation; inference
 endpoint authentication; artifact integrity and unsafe serialisation; inference cost abuse; private data in
 model output; sandbox boundaries for model-generated commands.
 *Status:* for Ghost Browser's own training pipeline: adapter integrity and unsafe serialisation (S25). GPU workload
-isolation is a property of the GPU provider, not something this browser can test, and is not planned. Open:
-retrieval and vector-store authorisation tests for a target's AI feature.
+isolation is a property of the GPU provider, not something this browser can test, and is not planned.
+Cross-tenant retrieval for a target's AI feature is tested with a canary planted in one test account and asked for
+from another (`promptInjectionAuditor.js`).
 
 ### H. Detection and response
 H1 attack-chain correlation (combining individually minor weaknesses into one path); H2 regression detection
 between scans; H3 a labelled corpus for measuring false positives; evidence collection and timelines;
 containment recommendations; recovery verification.
 *Status:* H1 attack chains, H2 regressions and H3 the labelled corpus done; evidence is hash-recorded in the
-audit log (S20, S21). Open: extending the corpus to the untested modules, containment recommendations, recovery
-verification.
+audit log (S20, S21); every attack chain carries containment advice, and `gb_verify_fix` confirms a fix held on
+the next run of the same tool. The corpus covers 33 modules; what is outside it, and why, is listed in Part 2.
 
 ### I. Self-protection
-*Status:* the items listed in the original proposal are done: S1 to S25 in Part 1. Open: the owned-cluster
-installs do not carry the admission rule for recorder Jobs yet (S11 applies to the platform cluster).
+*Status:* the items listed in the original proposal are done: S1 to S25 in Part 1. The recorder-Job admission
+rule now also covers owned clusters, as a built-in ValidatingAdmissionPolicy (they run no Kyverno), tested live.
 
 ### The foundation under all of it
 One scope and authorisation policy enforced where requests are made; read-only by default with approval for

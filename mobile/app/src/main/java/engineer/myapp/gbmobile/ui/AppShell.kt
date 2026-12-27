@@ -894,6 +894,7 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
     st.local.value = local
     st.needOverlay.value = ui.needOverlay.value
     st.needBattery.value = ui.needBattery.value
+    sa.security?.let { st.security = it }
     val handlers = androidx.compose.runtime.remember(sa, act) {
         engineer.myapp.gb.shared.SettingsHandlers(
             onSaveClusterUrl = sa.onSaveClusterUrl, onSignIn = sa.onSignIn, onSignOut = sa.onSignOut, onConnectToggle = sa.onConnectToggle,
@@ -906,6 +907,8 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
             onAllowOverlay = sa.onAllowOverlay, onAllowBattery = sa.onAllowBattery,
             onOpenAppControl = sa.onOpenAppControl,
             onOpenWakeClaude = sa.onOpenWakeClaude,
+            onLoadSecurity = sa.onLoadSecurity, onRevokeDevice = sa.onRevokeDevice,
+            onOpenAuditPage = sa.onOpenAuditPage, onOpenScopePage = sa.onOpenScopePage,
         )
     }
     engineer.myapp.gb.shared.SettingsScreenShared(st, shell.aiModel, handlers, onClose = onClose,

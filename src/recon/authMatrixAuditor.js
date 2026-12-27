@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * authMatrixAuditor.js — Business Logic & Broken Access Control (BOLA/IDOR) Auditor
  *
@@ -115,7 +116,7 @@ async function auditAuthMatrix(targetUrl, options = {}) {
   const secureControls = [];
   const testedRoutes = [];
 
-  for (const route of candidateRoutes.slice(0, 10)) {
+  for (const route of withGivenPath(u, candidateRoutes).slice(0, 10)) {
     const fullUrl = `${origin}${route.startsWith('/') ? route : '/' + route}`;
     testedRoutes.push(route);
 

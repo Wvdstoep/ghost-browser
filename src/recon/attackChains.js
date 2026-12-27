@@ -14,7 +14,7 @@
 
 /* signal -> how a finding is recognised. Any one of key / cwe / title matching is enough. */
 const SIGNALS = {
-  xss:                 { keys: ['xss', 'reflected_xss', 'stored_xss', 'canary_reflection', 'dom_xss'], cwe: ['CWE-79', 'CWE-80'], title: /cross.?site scripting|\bxss\b|reflected unencoded|dom (sink|taint)/i },
+  xss:                 { keys: ['xss', 'reflected_xss', 'stored_xss', 'canary_reflection', 'dom_xss', 'upload_stored_html'], cwe: ['CWE-79', 'CWE-80'], title: /cross.?site scripting|\bxss\b|reflected unencoded|dom (sink|taint)/i },
   cookie_js_readable:  { keys: ['cookie_security', 'cookie_no_httponly'], cwe: ['CWE-1004'], title: /httponly/i, when: (f) => f.httpOnly !== true },
   cookie_parent_domain:{ keys: ['cookie_parent_domain'], cwe: [], title: /cookie (shared|scoped) (with|to) (every|all) subdomain|domain attribute broader/i },
   cookie_samesite_none:{ keys: ['cookie_samesite_none', 'csrf'], cwe: ['CWE-352', 'CWE-1275'], title: /samesite=none|\bcsrf\b|cross.?site request forgery/i },
@@ -27,13 +27,16 @@ const SIGNALS = {
   broken_access:       { keys: ['bola', 'idor', 'auth_matrix', 'unauth_mutation', 'dual_session'], cwe: ['CWE-639', 'CWE-284', 'CWE-285', 'CWE-862', 'CWE-863'], title: /\bbola\b|\bidor\b|access control|authori[sz]ation (bypass|missing)|cross.?tenant/i },
   ssrf:                { keys: ['ssrf', 'oast_ssrf'], cwe: ['CWE-918'], title: /\bssrf\b|server.?side request forgery|out.of.band callback/i },
   cloud_metadata:      { keys: ['cloud_metadata', 'imds'], cwe: [], title: /metadata (service|endpoint)|imds|169\.254\.169\.254/i },
-  session_survives:    { keys: ['session_invalidation'], cwe: ['CWE-613'], title: /session (not )?invalidat|survives? (logout|password)/i },
-  token_long_lived:    { keys: ['jwt_no_exp', 'jwt_long_exp'], cwe: [], title: /(no|missing|excessive|long) (exp|expiry|expiration)/i },
+  session_survives:    { keys: ['session_invalidation', 'session_survives_logout', 'session_survives_deletion'], cwe: ['CWE-613'], title: /session (not )?invalidat|survives? (logout|password)/i },
+  token_long_lived:    { keys: ['jwt_no_exp', 'jwt_long_exp', 'refresh_no_rotation', 'refresh_token_reusable', 'cookie_long_lived_session'], cwe: [], title: /(no|missing|excessive|long) (exp|expiry|expiration)/i },
   jwt_forgeable:       { keys: ['jwt_none', 'jwt_key_confusion', 'jwt_alg'], cwe: ['CWE-347', 'CWE-327'], title: /alg(orithm)? ?(none|confusion)|hs256.*rsa|signature not verified/i },
   cache_deception:     { keys: ['web_cache', 'cache_deception', 'cache_poisoning'], cwe: ['CWE-524', 'CWE-525'], title: /cache (deception|poisoning)/i },
   secret_exposed:      { keys: ['sensitive_file', 'secret_exposure', 'env_exposed'], cwe: ['CWE-200', 'CWE-312', 'CWE-538', 'CWE-798'], title: /\.env|secret|credential|api key|private key|exposed (config|backup)/i },
   datastore_exposed:   { keys: ['open_ports'], cwe: [], title: /(redis|mysql|postgres|mongo|elastic|memcache)/i },
   sqli:                { keys: ['sqli', 'sqli_timing'], cwe: ['CWE-89'], title: /sql injection|\bsqli\b/i },
+  token_reusable:      { keys: ['refresh_no_rotation', 'refresh_token_reusable', 'refresh_no_reuse_detection'], cwe: [], title: /refresh token (still works|keeps working)/i },
+  mass_assignment:     { keys: ['mass_assignment'], cwe: ['CWE-915'], title: /mass assignment/i },
+  session_fixation:    { keys: ['session_fixation'], cwe: ['CWE-384'], title: /session fixation/i },
   prompt_injection:    { keys: ['prompt_injection_followed'], cwe: [], title: /prompt injection (followed|succeeded)/i },
   agent_privileged_tool:{ keys: ['agent_privileged_tool', 'prompt_injection_action'], cwe: [], title: /agent (can|could) (call|invoke|use) (a )?privileged|tool (call|action) (observed|performed)/i },
 };
@@ -93,10 +96,41 @@ const CHAINS = [
   { id: 'framed-forgery', title: 'Actions forced through framing', needs: ['clickjacking', 'cookie_samesite_none'], severity: 'MEDIUM',
     why: 'A page that can be framed, with cookies sent in third-party frames, can be made to perform clicks as the signed-in visitor.',
     validate: ['Confirm a state-changing page renders in a cross-site frame with the session'] },
+  { id: 'refresh-token-theft', title: 'Lasting account access through a stolen refresh token', needs: ['xss', 'token_reusable'], severity: 'HIGH', boosted: 'CRITICAL', boost: ['cookie_js_readable'],
+    why: 'Script injection can read a refresh token kept where scripts reach it, and a token that is not rotated (or whose reuse is not detected) keeps minting access long after the victim signs out.',
+    validate: ['Confirm where the refresh token is stored (script-readable or not)', 'Confirm the old token still works after a refresh (gb_audit_refresh_tokens)'] },
+  { id: 'privilege-escalation', title: 'Privilege escalation through mass assignment', needs: ['mass_assignment'], any: ['broken_access'], severity: 'CRITICAL',
+    why: 'An endpoint that saves role or isAdmin from the request, next to weak object authorisation, lets an ordinary account make itself an administrator and then read everyone\'s data.',
+    validate: ['Confirm the saved role takes effect (an admin-only page opens) on a TEST account', 'Revert the test account afterwards'] },
+  { id: 'session-fixation-takeover', title: 'Account takeover through a fixed session', needs: ['session_fixation'], any: ['xss', 'cookie_samesite_none', 'subdomain_takeover'], severity: 'HIGH',
+    why: 'A session id that survives sign-in only needs to be planted in the victim\'s browser once (through script injection, a cross-site cookie or a sibling subdomain) to share the signed-in session.',
+    validate: ['Confirm fixation with a test account (gb_audit_session_lifecycle)', 'Confirm a way to set the cookie in another browser'] },
   { id: 'agent-hijack', title: 'An AI agent turned against its own permissions', needs: ['prompt_injection', 'agent_privileged_tool'], severity: 'CRITICAL',
     why: 'Untrusted content that the agent follows, plus a privileged tool the agent may call, is a privileged action triggered by an outsider.',
     validate: ['Reproduce with a harmless canary instruction and a test account', 'Show the privileged tool call in the agent\'s own log', 'Never trigger a real purchase, export or account change'] },
 ];
+
+/*
+ * CONTAINMENT (roadmap H87, 2026-12-27): what to do first while the real fix is made, per chain. Advice, never an
+ * action: nothing here changes the target.
+ */
+const CONTAIN = {
+  'session-theft-xss': ['Set HttpOnly on the session cookie (stops script access at once)', 'Add a Content-Security-Policy without unsafe-inline', 'Rotate active sessions if the injection was reachable by others'],
+  'takeover-cookie-scope': ['Remove the dangling DNS record or claim the resource it points to', 'Stop setting Domain= on session cookies (host-only or __Host-)', 'Rotate sessions issued while the record dangled'],
+  'oauth-token-theft': ['Require exact redirect_uri matching on the authorisation server', 'Remove or restrict the open redirect', 'Revoke tokens issued to the affected client'],
+  'cross-origin-data-theft': ['Allow only listed origins in Access-Control-Allow-Origin; never reflect with credentials', 'Enforce object-level authorisation on the endpoint'],
+  'cors-session-read': ['Stop reflecting Origin with Access-Control-Allow-Credentials', 'Set SameSite=Lax or Strict on the session cookie'],
+  'cloud-credential-theft': ['Block link-local and private addresses in the fetching code (resolve, then check)', 'Require IMDSv2 / metadata hop limit 1', 'Rotate the instance role credentials'],
+  'persistent-stolen-session': ['Invalidate all sessions on logout and on password change', 'Shorten token lifetime; add refresh-token rotation with reuse detection'],
+  'forged-identity': ['Pin the accepted signature algorithm on the server', 'Rotate signing keys and invalidate existing tokens'],
+  'cached-account-data': ['Send Cache-Control: private, no-store on authenticated responses', 'Turn on the CDN\'s cache-deception protection and purge the cache'],
+  'exposed-secrets-datastore': ['Remove the exposed file and rotate every credential in it', 'Close the datastore port to the internet'],
+  'framed-forgery': ['Send frame-ancestors (CSP) or X-Frame-Options: DENY', 'Set SameSite=Lax on the session cookie'],
+  'refresh-token-theft': ['Rotate refresh tokens on every use and revoke the family on reuse', 'Keep refresh tokens out of script-readable storage (HttpOnly cookie)'],
+  'privilege-escalation': ['Allow-list the fields an endpoint saves; never bind role, isAdmin or credits from the request', 'Audit accounts whose role changed recently'],
+  'session-fixation-takeover': ['Issue a new session id at sign-in and at every privilege change', 'Use __Host- cookies so subdomains cannot set them'],
+  'agent-hijack': ['Require human approval for the privileged tool', 'Mark retrieved content as data in the agent\'s prompt; strip instructions from it', 'Review the agent\'s tool permissions to the minimum'],
+};
 
 /**
  * Correlate one target's findings.
@@ -122,7 +156,7 @@ function correlate(findings = []) {
     let level = sev[c.severity];
     if (c.boost && c.boost.some(has) && c.boosted) level = Math.max(level, sev[c.boosted]);
     level = Math.min(4, Math.max(level, strongest + 1));
-    chains.push({ id: c.id, title: c.title, severity: sevName(level), rests, why: c.why, validate: c.validate, status: 'hypothesis: validate before reporting' });
+    chains.push({ id: c.id, title: c.title, severity: sevName(level), rests, why: c.why, validate: c.validate, contain: CONTAIN[c.id] || [], status: 'hypothesis: validate before reporting' });
   }
   chains.sort((a, b) => sev[b.severity] - sev[a.severity]);
   const signals = {};
@@ -130,4 +164,4 @@ function correlate(findings = []) {
   return { signals, chains };
 }
 
-module.exports = { correlate, signalsOf, SIGNALS, CHAINS };
+module.exports = { correlate, signalsOf, SIGNALS, CHAINS, CONTAIN };

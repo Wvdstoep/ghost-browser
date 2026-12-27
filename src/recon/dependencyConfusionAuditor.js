@@ -58,8 +58,8 @@ function findPackageJsons(dir, results = [], depth = 0) {
   return results;
 }
 
-async function auditDependencyConfusion(projectDir = process.cwd()) {
-  const targetDir = path.resolve(projectDir);
+async function auditDependencyConfusion(projectDir = '') {
+  const targetDir = require('./codeRoot').resolveProjectDir(projectDir);   // only inside the code audit folder (codeRoot.js)
   const pkgJsonFiles = findPackageJsons(targetDir);
 
   const findings = [];

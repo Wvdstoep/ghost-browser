@@ -419,6 +419,28 @@ function diffScans(targetUrl, { source = '' } = {}) {
   };
 }
 
+/**
+ * RECOVERY VERIFICATION (roadmap H88, 2026-12-27): did a fix hold? After the fix, run the same tool again; then this
+ * says, for one finding (by fingerprint or a title fragment), whether that latest run still found it.
+ * → { status: 'verified-fixed' | 'still-present' | 'came-back' | 'not-rescanned', ... }
+ */
+function verifyFix(targetUrl, { finding = '', source = '' } = {}) {
+  const ws = getTargetWorkspace(targetUrl);
+  if (!ws) return { status: 'not-rescanned', why: 'no runs recorded for this target' };
+  const want = String(finding || '').toLowerCase();
+  const entry = (ws.allFindings || []).find((e) => e.fingerprint === finding || String((e.finding && (e.finding.title || e.finding.key)) || '').toLowerCase().includes(want));
+  if (!entry) return { status: 'not-rescanned', why: 'no such finding recorded for this target' };
+  const src = source || entry.source;
+  const d = diffScans(targetUrl, { source: src });
+  if (d.error) return { status: 'not-rescanned', source: src, why: `run ${src} again after the fix: ${d.error}` };
+  const has = (list) => list.some((x) => x.fingerprint === entry.fingerprint);
+  const title = (entry.finding && (entry.finding.title || entry.finding.key)) || '';
+  if (has(d.fixed)) return { status: 'verified-fixed', finding: title, source: src, latest: d.latest };
+  if (has(d.regressed)) return { status: 'came-back', finding: title, source: src, latest: d.latest };
+  if (has(d.persisting) || has(d.new)) return { status: 'still-present', finding: title, source: src, latest: d.latest };
+  return { status: 'not-rescanned', finding: title, source: src, why: 'the last two runs of this source did not include it' };
+}
+
 /** Attack chains over every finding kept for a target and seen in the last `days` (roadmap H1). */
 function correlateTarget(targetUrl, { days = 30 } = {}) {
   const ws = getTargetWorkspace(targetUrl);
@@ -429,6 +451,7 @@ function correlateTarget(targetUrl, { days = 30 } = {}) {
 }
 
 module.exports = {
+  verifyFix,
   fingerprint,
   diffScans,
   correlateTarget,

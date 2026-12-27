@@ -169,6 +169,10 @@ private fun WebSettingsShared(st: WebState, repo: WebRepo, s: SettingsState, ope
             onSetPassword = { pw -> repo.setPassword(pw) { ok, msg -> s.authMessage.value = msg; if (ok) s.hasPassword.value = true } },
             onOpenApiTokens = { showApiTokens = true },
             onOpenMcpSetup = { openTab("/mcp-setup.html") },
+            onLoadSecurity = { repo.loadSecurity(s.security) },
+            onRevokeDevice = { id -> repo.revokeDevice(s.security, id) },
+            onOpenAuditPage = { openTab("/audit.html") },
+            onOpenScopePage = { openTab("/recon-scope.html") },
         )
     }
     Box(Modifier.fillMaxSize()) {

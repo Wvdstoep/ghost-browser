@@ -36,7 +36,11 @@ const POLLUTION_SOURCES = [
     name: 'Unchecked Dynamic Property Assignment',
     pattern: /\b\w+\[\w+\]\[\w+\]\s*=/g,
     cve: 'CWE-1321',
-    type: 'MANUAL_RECURSIVE_ASSIGN'
+    type: 'MANUAL_RECURSIVE_ASSIGN',
+    /* 2026-12-27 (a false positive found by the labelled corpus): any grid[i][j] = 0 matched, so matrix code next to a
+       spawn() was a "confirmed exploitable chain". It is a source only where the keys can come from outside (request
+       input or parsed JSON) and nothing guards __proto__ / constructor. */
+    needsUntrustedKeys: true
   }
 ];
 
@@ -74,7 +78,10 @@ function scanFileContent(filePath, content) {
   const sourcesFound = [];
   const gadgetsFound = [];
 
+  const untrusted = /\breq(uest)?\.(body|query|params)\b|\bctx\.request\.body\b|\bevent\.body\b|JSON\.parse\s*\(/.test(content);
+  const guarded = /__proto__|['"]constructor['"]|Object\.create\(\s*null\s*\)|hasOwnProperty|Object\.hasOwn\b/.test(content);
   for (const src of POLLUTION_SOURCES) {
+    if (src.needsUntrustedKeys && (!untrusted || guarded)) continue;
     const matches = content.match(src.pattern);
     if (matches && matches.length > 0) {
       sourcesFound.push({
@@ -125,8 +132,8 @@ function walkDirectory(dir, fileList = [], maxFiles = 300) {
   return fileList;
 }
 
-async function auditPrototypeGadgets(projectDir = process.cwd()) {
-  const targetDir = path.resolve(projectDir);
+async function auditPrototypeGadgets(projectDir = '') {
+  const targetDir = require('./codeRoot').resolveProjectDir(projectDir);   // only inside the code audit folder (codeRoot.js)
   const files = walkDirectory(targetDir, [], 250);
 
   const sourcesByFile = [];

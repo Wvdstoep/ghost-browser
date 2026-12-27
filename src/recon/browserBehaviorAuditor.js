@@ -30,12 +30,31 @@ function evaluate(observed = {}) {
     out.push(finding('service_worker_site_wide', `A service worker controls ${scopePath === '/' ? 'the whole site' : scopePath} and keeps running between visits`, scopePath === '/' ? 'LOW' : 'INFO', { scope: sw.scope, script: sw.scriptURL }));
   }
   if (observed.webrtc > 0) out.push(finding('webrtc_in_use', `The page opened ${observed.webrtc} WebRTC connection(s) without a call being started (can reveal network addresses)`, 'LOW', { connections: observed.webrtc }));
+  // 2026-12-27 (roadmap C34/C33, E51/E52/E54): downloads, clipboard, WebAssembly, WebTransport, event streams
+  for (const d of observed.downloads || []) {
+    const name = String(d.filename || '');
+    const deceptive = /\.(pdf|docx?|xlsx?|jpe?g|png|txt|zip)\.(exe|scr|bat|cmd|com|js|jse|vbs|ps1|msi|apk|dmg|pkg|hta|lnk)$/i.test(name) || /\u202e/.test(name);
+    const executable = /\.(exe|scr|bat|cmd|com|js|jse|vbs|ps1|msi|apk|dmg|pkg|hta|lnk|jar)$/i.test(name);
+    out.push(finding(deceptive ? 'deceptive_download' : 'auto_download', deceptive ? `The page started a download disguised as a document: "${name}"` : `The page started a download by itself: "${name}"`, deceptive ? 'HIGH' : executable ? 'MEDIUM' : 'LOW', { filename: name, url: d.url || '' }, deceptive ? 'CWE-451' : 'CWE-494'));
+  }
+  if (observed.clipboardWrites > 0) out.push(finding('clipboard_write_unprompted', `The page wrote to the clipboard ${observed.clipboardWrites} time(s) without anyone clicking (pastejacking)`, 'MEDIUM', { writes: observed.clipboardWrites, sample: String(observed.clipboardSample || '').slice(0, 80) }, 'CWE-451'));
+  if ((observed.wasm || []).length) out.push(finding('wasm_in_use', `The page runs WebAssembly (${observed.wasm.length} module(s)): its code is not readable like scripts and is outside script-content inspection`, 'INFO', { modules: observed.wasm.slice(0, 10) }));
+  if ((observed.webtransport || []).length) out.push(finding('webtransport_in_use', `The page opens WebTransport sessions (${observed.webtransport.length}): check they require the session`, 'INFO', { urls: observed.webtransport.slice(0, 10) }));
+  if ((observed.eventSources || []).length) out.push(finding('sse_streams', `The page listens to ${observed.eventSources.length} event stream(s); check each answers only to a signed-in visitor (gb_audit_sse)`, 'INFO', { urls: observed.eventSources.slice(0, 10) }));
   return out;
 }
 
-/* Counts RTCPeerConnection construction before the page's own scripts run. */
-const WEBRTC_PROBE = `(() => { try { const R = window.RTCPeerConnection; if (!R || window.__gbRtc) return; window.__gbRtc = 0;
-  window.RTCPeerConnection = function (...a) { window.__gbRtc++; return new R(...a); }; window.RTCPeerConnection.prototype = R.prototype; } catch (e) {} })();`;
+/* Counts RTCPeerConnection construction, clipboard writes, WebAssembly, WebTransport and EventSource, before the
+   page's own scripts run. Each hook calls through to the original: the page behaves exactly as without it. */
+const WEBRTC_PROBE = `(() => { try { if (window.__gbProbe) return; window.__gbProbe = { rtc: 0, clip: 0, clipSample: '', wasm: [], wt: [], es: [] }; const P = window.__gbProbe;
+  const R = window.RTCPeerConnection; if (R) { window.RTCPeerConnection = function (...a) { P.rtc++; return new R(...a); }; window.RTCPeerConnection.prototype = R.prototype; }
+  if (navigator.clipboard && navigator.clipboard.writeText) { const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (t) => { if (!(navigator.userActivation && navigator.userActivation.isActive)) { P.clip++; P.clipSample = String(t).slice(0, 80); } return w(t); }; }
+  const ex = document.execCommand && document.execCommand.bind(document); if (ex) document.execCommand = (c, ...r) => { if (String(c).toLowerCase() === 'copy' && !(navigator.userActivation && navigator.userActivation.isActive)) P.clip++; return ex(c, ...r); };
+  if (window.WebAssembly) { for (const k of ['instantiateStreaming', 'compileStreaming']) { const f = WebAssembly[k]; if (f) WebAssembly[k] = function (src, ...r) { try { P.wasm.push(String((src && src.url) || 'stream')); } catch (e) {} return f.call(this, src, ...r); }; }
+    for (const k of ['instantiate', 'compile']) { const f = WebAssembly[k]; if (f) WebAssembly[k] = function (...a) { P.wasm.push('inline'); return f.apply(this, a); }; } }
+  const WT = window.WebTransport; if (WT) { window.WebTransport = function (u, o) { P.wt.push(String(u)); return new WT(u, o); }; window.WebTransport.prototype = WT.prototype; }
+  const ES = window.EventSource; if (ES) { window.EventSource = function (u, o) { try { P.es.push(new URL(u, location.href).href); } catch (e) {} return new ES(u, o); }; window.EventSource.prototype = ES.prototype; }
+} catch (e) {} })();`;
 
 /**
  * Open `target` in a page of a Ghost Browser session and watch for `settleMs`.
@@ -55,18 +74,23 @@ async function auditBrowserBehavior(page, target, { settleMs = 6000 } = {}) {
     return route.continue().catch(() => {});
   };
   await page.route('**/*', onRoute);
+  const downloads = [];
+  const onDownload = (d) => { try { downloads.push({ filename: d.suggestedFilename(), url: d.url() }); d.cancel().catch(() => {}); } catch (e) { /* gone */ } };
+  page.on('download', onDownload);
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForTimeout(settleMs);
     const extra = await page.evaluate(async () => {
       let sws = [];
       try { sws = ((await (navigator.serviceWorker && navigator.serviceWorker.getRegistrations())) || []).map((r) => ({ scope: r.scope, scriptURL: (r.active || r.installing || r.waiting || {}).scriptURL || '' })); } catch (e) { sws = []; }
-      return { serviceWorkers: sws, webrtc: Number(window.__gbRtc || 0) };
+      const P = window.__gbProbe || {};
+      return { serviceWorkers: sws, webrtc: Number(P.rtc || 0), clipboardWrites: Number(P.clip || 0), clipboardSample: P.clipSample || '', wasm: P.wasm || [], webtransport: P.wt || [], eventSources: P.es || [] };
     }).catch(() => ({ serviceWorkers: [], webrtc: 0 }));
-    const observed = { pageUrl: page.url(), requests, ...extra };
+    const observed = { pageUrl: page.url(), requests, downloads, ...extra };
     return { target: url, requests: requests.length, findings: evaluate(observed), observed: { ...observed, requests: requests.slice(0, 50) } };
   } finally {
     await page.unroute('**/*', onRoute).catch(() => {});
+    page.off('download', onDownload);
   }
 }
 

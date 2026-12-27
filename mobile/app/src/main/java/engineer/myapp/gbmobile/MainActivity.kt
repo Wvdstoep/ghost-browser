@@ -2528,6 +2528,13 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             agentExec.execute { runOnDeviceReconTurn(text) }
             return
         }
+        /*
+         * THE ON-DEVICE MODEL MEANS ON-DEVICE (owner 2026-12-27). With "Use on-device model" on and a model downloaded,
+         * this chat still went to the cluster assistant, which runs on the cluster's configured model (the Ollama one):
+         * the switch was only read by the older agent chat. Now the turn runs HERE, with the downloaded model, on this
+         * phone's browser; no model downloaded is said out loud, never a silent fall back to the cluster's model.
+         */
+        if (vm.useLocal) { runLocalAssistantTurn(text); return }
         // the owner's words appear at once; the cluster's copy replaces it on the next load
         ASSIST.chat.value?.let { c -> ASSIST.chat.value = c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("user", text, System.currentTimeMillis(), spoken = c.live != null)) }
         shellUi.agentBusy.value = true
@@ -2566,6 +2573,55 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 return@execute
             }
             assistantLoad(id); assistantRefreshChats() // post-send
+        }
+    }
+
+    /** One assistant turn on THIS phone with the downloaded model (see assistantSend). */
+    private fun runLocalAssistantTurn(text: String) {
+        val now = System.currentTimeMillis()
+        val modelLabel = ModelCatalog.byId(vm.selectedModel).label.substringBefore(" —")
+        val userTurn = engineer.myapp.gb.shared.AssistantTurn("user", text, now)
+        val c0 = ASSIST.chat.value
+        ASSIST.chat.value = if (c0 != null) c0.copy(turns = c0.turns + userTurn)
+            else engineer.myapp.gb.shared.AssistantChatView(id = "local-$now", title = text.take(42), turns = listOf(userTurn), live = null, agentType = "browser")
+        if (!models.isReady(vm.selectedModel)) {
+            val c = ASSIST.chat.value ?: return
+            ASSIST.chat.value = c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant",
+                "The on-device model is switched on, but $modelLabel is not downloaded on this phone yet. Download it in Settings ▸ AI model, or switch the on-device model off to use your cluster's model.", System.currentTimeMillis(), status = "blocked"))
+            return
+        }
+        val brain = LocalLlm(this, models.path(vm.selectedModel), ModelCatalog.byId(vm.selectedModel).family)
+        val steps = java.util.Collections.synchronizedList(mutableListOf<engineer.myapp.gb.shared.AssistantStep>())
+        fun showLive(status: String) = runOnUiThread {
+            val c = ASSIST.chat.value ?: return@runOnUiThread
+            ASSIST.chat.value = c.copy(live = engineer.myapp.gb.shared.AssistantLive(jobId = "local-$now", status = status, iterations = steps.size,
+                tasks = emptyList(), steps = synchronized(steps) { steps.toList() }, startedAt = now))
+        }
+        showLive("running on this phone · $modelLabel")
+        shellUi.agentBusy.value = true
+        val roleName = roleForProfile(vm.currentProfile.value ?: "default")
+        val base = phoneHost(brain, roleName)
+        var reply = ""
+        val host = object : AgentHost by base {
+            override fun push(role: String, text: String) { if (role == "assistant" && text.isNotBlank()) reply = text }
+            override fun pushToolCall(name: String, argsJson: String) { steps.add(engineer.myapp.gb.shared.AssistantStep(name = name, label = name, args = argsJson.take(300), text = "")); showLive("running on this phone · $modelLabel") }
+            override fun pushToolResult(name: String, result: String) {
+                synchronized(steps) { val i = steps.indexOfLast { it.name == name && it.text.isEmpty() }; if (i >= 0) steps[i] = steps[i].copy(text = result.take(400)) }
+                showLive("running on this phone · $modelLabel")
+            }
+        }
+        agentExec.execute {
+            var status = "done"
+            try { AgentCore.run(host) }
+            catch (e: Throwable) { status = "error"; if (reply.isBlank()) reply = "The on-device model stopped: ${e.message}" }
+            finally { try { brain.close() } catch (e: Exception) {} }
+            runOnUiThread {
+                val c = ASSIST.chat.value
+                if (c != null) ASSIST.chat.value = c.copy(live = null, turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant",
+                    reply.ifBlank { "(no answer from the on-device model)" }, System.currentTimeMillis(), status = status,
+                    details = "Ran on this phone with $modelLabel · ${steps.size} step(s)"))
+                shellUi.agentBusy.value = false
+            }
         }
     }
 
@@ -3883,7 +3939,52 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         try { startActivity(i) } catch (e: Exception) { vm.log("! could not open Tailscale: ${e.message}") }
     }
 
+    /*
+     * SETTINGS ▸ SECURITY (2026-12-27): the audit log, every device/connector/machine sign-in and the scope, read from
+     * the cluster browser and parsed here (commonMain carries no JSON lib). Opened pages go to a new tab.
+     */
+    private val securityUi = engineer.myapp.gb.shared.SecurityUi()
+    private fun loadSecurity() {
+        if (vm.clusterUrl.trim().isEmpty()) { securityUi.error.value = "Connect to your cluster first (Settings ▸ Account)."; securityUi.loaded.value = true; return }
+        agentExec.execute {
+            try {
+                val audit = JSONObject(apiAwait("GET", "/v1/audit?limit=30", null))
+                val v = audit.optJSONObject("verify") ?: JSONObject()
+                val anch = v.optJSONObject("anchored")
+                val ok = v.optBoolean("ok", false) && (anch == null || anch.opt("ok") != false)
+                val line = (if (v.optBoolean("ok", false)) "Chain verifies" else "Chain broken at #" + v.optString("brokenAt")) + " · " + v.optInt("entries") + " entries" +
+                    (if (anch != null) " · anchors " + (when (anch.opt("ok")) { true -> "match"; false -> "DO NOT match"; else -> "n/a" }) else "")
+                val arr = audit.optJSONArray("entries") ?: JSONArray()
+                val entries = (0 until arr.length()).map { i -> val e = arr.getJSONObject(i); val a = e.optJSONObject("actor") ?: JSONObject()
+                    engineer.myapp.gb.shared.AuditEntryUi(e.optInt("seq"), e.optString("at").replace('T', ' ').take(16), e.optString("action"), e.optString("outcome"),
+                        listOf(a.optString("owner"), a.optString("via")).filter { it.isNotBlank() }.joinToString(" · "), e.optString("target")) }
+                val dev = JSONObject(apiAwait("GET", "/v1/device/tokens", null)).optJSONArray("devices") ?: JSONArray()
+                val devices = (0 until dev.length()).map { i -> val d = dev.getJSONObject(i); val last = d.optLong("lastUsedAt")
+                    engineer.myapp.gb.shared.SecurityDeviceUi(d.optString("deviceId"), d.optString("name"), when (d.optString("scope")) { "node" -> "machine"; "connector" -> "connector"; else -> "phone" },
+                        if (last > 0) java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(last)) else "") }
+                val scope = JSONObject(apiAwait("GET", "/v1/recon/scope", null))
+                val dec = scope.optJSONArray("declared") ?: JSONArray(); val own = scope.optJSONArray("ownApps") ?: JSONArray()
+                runOnUiThread {
+                    securityUi.chainOk.value = ok; securityUi.chainLine.value = line; securityUi.lastHash.value = v.optString("last")
+                    securityUi.entries.value = entries; securityUi.devices.value = devices
+                    securityUi.scopeDomains.value = (0 until dec.length()).map { dec.getJSONObject(it).optString("domain") }
+                    securityUi.ownApps.value = (0 until own.length()).map { own.optString(it) }
+                    securityUi.error.value = ""; securityUi.loaded.value = true
+                }
+            } catch (e: Exception) { runOnUiThread { securityUi.error.value = "Could not read the security state: ${e.message}"; securityUi.loaded.value = true } }
+        }
+    }
+    private fun openClusterPage(path: String) {
+        val base = vm.clusterUrl.trim().trimEnd('/'); if (base.isEmpty()) return
+        runOnUiThread { shellUi.screen.value = "browser"; newTab(url = base + path) }
+    }
+
     private fun buildSettingsActions() = engineer.myapp.gbmobile.ui.SettingsActions(
+        security = securityUi,
+        onLoadSecurity = { loadSecurity() },
+        onRevokeDevice = { id -> agentExec.execute { try { apiAwait("DELETE", "/v1/device/tokens/" + java.net.URLEncoder.encode(id, "UTF-8"), null) } catch (e: Exception) { }; loadSecurity() } },
+        onOpenAuditPage = { openClusterPage("/audit.html") },
+        onOpenScopePage = { openClusterPage("/recon-scope.html") },
         onOpenAppControl = { try { startActivity(Intent(this, AppControlActivity::class.java)) } catch (e: Exception) {} },
         onOpenWakeClaude = { try { startActivity(Intent(this, WakeClaudeActivity::class.java)) } catch (e: Exception) {} },
         onAllowOverlay = { requestOverlayPermission() },

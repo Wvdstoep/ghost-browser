@@ -125,3 +125,25 @@ describe('the browser moves to its own service account in the roll', () => {
     expect(role.rules.some((r) => r.resources.includes('secrets'))).toBe(false);
   });
 });
+
+describe('immediate delivery and the owned-cluster admission rule (owner 2026-12-27)', () => {
+  const g = require('../scripts/gb-sync-all');
+  it('owned clusters take a release at once by default: no night window', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'scripts', 'gb-sync-all.js'), 'utf8');
+    expect(src).toMatch(/process\.env\.GB_NESTED_HOURS \|\| '0-24'/);
+  });
+  it('an owned cluster gets the admission rule once per pass, a platform browser does not', () => {
+    const run = mock([browser('pod-test', image), host], [browser('ghost-browser', image)]);
+    g.syncAll(image, run, () => {});
+    const applies = run.mock.calls.filter(([a, input]) => a.includes('apply') && input && input.includes('ValidatingAdmissionPolicy'));
+    expect(applies).toHaveLength(1);
+    expect(applies[0][0]).toEqual(expect.arrayContaining(['byon-cp-test', 'k3s', 'kubectl']));
+  });
+  it('the rule refuses everything but the recorder Job, and only for the browser account', () => {
+    const [p, b] = g.recorderAdmission();
+    expect(p.spec.matchConditions[0].expression).toMatch(/endsWith\(':ghost-browser'\)/);
+    const all = p.spec.validations.map((v) => v.expression).join(' ');
+    for (const s of ['ghost-browser-recorder', 'automountServiceAccountToken == false', "startsWith('wvdstoep/ghost-browser:v')", '!has(c.command)', '!has(e.valueFrom)', 'has(v.emptyDir)', 'hostNetwork', 'initContainers']) expect(all).toContain(s);
+    expect(b.spec).toEqual({ policyName: 'gb-recorder-jobs', validationActions: ['Deny'] });
+  });
+});

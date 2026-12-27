@@ -63,6 +63,12 @@ class SettingsUi {
 
 /** Actions wired to the Activity's existing logic (so both UIs drive the same code paths). */
 class SettingsActions(
+    /* Settings ▸ Security (2026-12-27): the state the activity fills, and its four actions. */
+    val security: engineer.myapp.gb.shared.SecurityUi? = null,
+    val onLoadSecurity: (() -> Unit)? = null,
+    val onRevokeDevice: ((String) -> Unit)? = null,
+    val onOpenAuditPage: (() -> Unit)? = null,
+    val onOpenScopePage: (() -> Unit)? = null,
     val onSaveClusterUrl: (String) -> Unit,
     val onSignIn: () -> Unit,
     val onSignOut: () -> Unit = {},

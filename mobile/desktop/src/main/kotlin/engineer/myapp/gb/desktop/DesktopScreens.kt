@@ -132,6 +132,33 @@ fun loadFlows(st: DesktopState) = bg {
     } catch (e: Exception) { st.flowsHint.value = "Sign in first (open Ghost Browser from my-app Tools)." }
 }
 
+/* Settings ▸ Security (2026-12-27): the audit log, sign-ins and scope from the cluster browser, parsed here. */
+fun loadSecurity(sec: engineer.myapp.gb.shared.SecurityUi) = bg {
+    try {
+        val audit = JSONObject(Cluster.authed("GET", "/v1/audit?limit=30", null))
+        if (audit.has("error")) throw RuntimeException(audit.optString("error"))
+        val v = audit.optJSONObject("verify") ?: JSONObject(); val anch = v.optJSONObject("anchored")
+        sec.chainOk.value = v.optBoolean("ok", false) && (anch == null || anch.opt("ok") != false)
+        sec.chainLine.value = (if (v.optBoolean("ok", false)) "Chain verifies" else "Chain broken at #" + v.optString("brokenAt")) + " · " + v.optInt("entries") + " entries" +
+            (if (anch != null) " · anchors " + (when (anch.opt("ok")) { true -> "match"; false -> "DO NOT match"; else -> "n/a" }) else "")
+        sec.lastHash.value = v.optString("last")
+        val arr = audit.optJSONArray("entries") ?: org.json.JSONArray()
+        sec.entries.value = (0 until arr.length()).map { i -> val e = arr.getJSONObject(i); val a = e.optJSONObject("actor") ?: JSONObject()
+            engineer.myapp.gb.shared.AuditEntryUi(e.optInt("seq"), e.optString("at").replace('T', ' ').take(16), e.optString("action"), e.optString("outcome"),
+                listOf(a.optString("owner"), a.optString("via")).filter { it.isNotBlank() }.joinToString(" · "), e.optString("target")) }
+        val dev = JSONObject(Cluster.authed("GET", "/v1/device/tokens", null)).optJSONArray("devices") ?: org.json.JSONArray()
+        sec.devices.value = (0 until dev.length()).map { i -> val d = dev.getJSONObject(i); val last = d.optLong("lastUsedAt")
+            engineer.myapp.gb.shared.SecurityDeviceUi(d.optString("deviceId"), d.optString("name"), when (d.optString("scope")) { "node" -> "machine"; "connector" -> "connector"; else -> "phone" },
+                if (last > 0) java.text.SimpleDateFormat("yyyy-MM-dd").format(java.util.Date(last)) else "") }
+        val scope = JSONObject(Cluster.authed("GET", "/v1/recon/scope", null))
+        val dec = scope.optJSONArray("declared") ?: org.json.JSONArray(); val own = scope.optJSONArray("ownApps") ?: org.json.JSONArray()
+        sec.scopeDomains.value = (0 until dec.length()).map { dec.getJSONObject(it).optString("domain") }
+        sec.ownApps.value = (0 until own.length()).map { own.optString(it) }
+        sec.error.value = ""
+    } catch (e: Exception) { sec.error.value = "Could not read the security state: ${e.message}" }
+    sec.loaded.value = true
+}
+
 fun loadDevices(st: DesktopState) = bg {
     val r = Cluster.authed("GET", "/v1/device/list", null)
     try {
@@ -1123,6 +1150,10 @@ fun SettingsScreenD(st: DesktopState, onOpenUrl: (String) -> Unit, onOpenDevices
             onOpenHub = onOpenDevices, onOpenTraining = onOpenTraining, onOpenDownloads = onOpenDownloads,
             onLoadPlatforms = { loadPlatforms(st) }, onOpenPlatform = { _, site -> onOpenUrl(site) },
             onRefreshDevices = { loadDevices(st) },
+            onLoadSecurity = { loadSecurity(s.security) },
+            onRevokeDevice = { id -> bg { try { Cluster.authed("DELETE", "/v1/device/tokens/" + java.net.URLEncoder.encode(id, "UTF-8"), null) } catch (e: Exception) { }; loadSecurity(s.security) } },
+            onOpenAuditPage = { onOpenUrl(Cluster.clusterUrl.trimEnd('/') + "/audit.html") },
+            onOpenScopePage = { onOpenUrl(Cluster.clusterUrl.trimEnd('/') + "/recon-scope.html") },
             onSetTheme = { dark -> st.dark.value = dark },
             aiModel = AssistantD.modelActions(st),
             /*

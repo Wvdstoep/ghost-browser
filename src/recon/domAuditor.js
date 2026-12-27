@@ -19,7 +19,13 @@ const DOM_AUDIT_SCRIPT = `(() => {
   const findings = [];
 
   // 1. Audit localStorage & sessionStorage
-  const tokenRegex = /token|jwt|auth|bearer|secret|apikey|credential/i;
+  // WHOLE WORDS of the key (2026-12-27, a false positive found by the labelled corpus): "authorDraft" matched "auth".
+  // camelCase, snake_case, kebab and dotted keys are split into words; a sensitive word must be one of them.
+  const SENSITIVE_WORDS = new Set(['token', 'tokens', 'jwt', 'auth', 'bearer', 'secret', 'apikey', 'credential', 'credentials', 'session', 'sid', 'password', 'passwd']);
+  const tokenRegex = { test: (k) => {
+    const words = String(k || '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    return words.some((w, i) => SENSITIVE_WORDS.has(w) || (w === 'api' && words[i + 1] === 'key'));
+  } };
   const storageItems = [];
   try {
     for (let i = 0; i < localStorage.length; i++) {

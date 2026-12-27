@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * massAssignmentAuditor.js — Mass Assignment & Privileged Attribute Escalation Auditor (CWE-915)
  *
@@ -92,7 +93,7 @@ async function auditMassAssignment(targetUrl, options = {}) {
         ? harvested.mutationEndpoints
         : ['/api/user', '/api/users', '/api/profile', '/api/settings', '/api/account']);
 
-  for (const ep of candidateEndpoints.slice(0, 4)) {
+  for (const ep of withGivenPath(u, candidateEndpoints).slice(0, 4)) {
     const fullUrl = `${origin}${ep.startsWith('/') ? ep : '/' + ep}`;
 
     // Base legitimate payload

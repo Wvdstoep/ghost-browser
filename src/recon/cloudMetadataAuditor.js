@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * cloudMetadataAuditor.js — Cloud Metadata & Internal Service Boundary Auditor (CWE-918)
  *
@@ -134,7 +135,7 @@ async function auditCloudMetadataBoundaries(targetUrl, options = {}) {
 
   const candidateParams = ['url', 'target', 'dest', 'feed', 'uri'];
 
-  for (const ep of candidateEndpoints.slice(0, 3)) {
+  for (const ep of withGivenPath(u, candidateEndpoints).slice(0, 3)) {
     for (const probe of CLOUD_PROBES.slice(0, 3)) {
       for (const param of candidateParams.slice(0, 2)) {
         const testUrl = `${origin}${ep.startsWith('/') ? ep : '/' + ep}?${encodeURIComponent(param)}=${encodeURIComponent(probe.targetUrl)}`;

@@ -107,7 +107,7 @@ function list() { return { declared: declared(), ownApps: [...ownAppHosts()] }; 
  * (target, url, targetUrl, domain, host, ...), or a bare domain as the first argument must be in
  * scope. Bookkeeping functions (the app map, the scorecard) touch no target and pass untouched.
  */
-const TARGET_KEYS = new Set(['target', 'url', 'targeturl', 'domain', 'host', 'baseurl', 'origin', 'loginurl', 'passwordchangeurl', 'protectedurl', 'endpoint']);
+const TARGET_KEYS = new Set(['target', 'url', 'targeturl', 'domain', 'host', 'baseurl', 'origin', 'loginurl', 'logouturl', 'tokenurl', 'deleteurl', 'exporturl', 'passwordchangeurl', 'protectedurl', 'endpoint']);
 const UNGUARDED = new Set(['ingestAuditData', 'getTargetWorkspace', 'listTargetWorkspaces', 'saveTargetWorkspace', 'deleteTargetWorkspace',
   'getDeployedClusterApps', 'generateComplianceScorecard', 'normalizeDomain']);
 const BARE_DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/\S*)?$/i;

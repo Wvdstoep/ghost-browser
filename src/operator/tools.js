@@ -279,10 +279,10 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     }, { repeatable: true });
 
   R('gb_audit_prototype_gadgets', 'PROTOTYPE POLLUTION RCE GADGET CHAIN AUDIT (CWE-1321 / CWE-78): scans backend AST dependencies and recursive merges to prove whether an active prototype pollution vulnerability can reach child_process (shell, env, NODE_OPTIONS) or template compiler execution gadgets.',
-    obj({ projectDir: { type: 'string', description: 'optional directory path of the project to analyze (defaults to workspace)' } }),
+    obj({ projectDir: { type: 'string', description: 'project folder name inside the code audit folder (<profiles>/code-audit); nothing outside it is read' } }),
     async ({ projectDir }) => {
       if (!ctx.recon || !ctx.recon.auditPrototypeGadgets) return { error: 'auditPrototypeGadgets not wired in context' };
-      return ctx.recon.auditPrototypeGadgets(projectDir || process.cwd());
+      try { return await ctx.recon.auditPrototypeGadgets(projectDir || ''); } catch (e) { return { error: e.message }; }
     }, { repeatable: true });
 
   R('gb_audit_graphql_batch', 'GRAPHQL BATCHING & ALIAS AMPLIFICATION AUDIT (CWE-400): sends non-destructive safe aliased multi-call queries (a: __typename, b: __typename) and array batches to test whether GraphQL gateways enforce query complexity and batch limits.',
@@ -329,13 +329,14 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     }, { repeatable: true });
 
   R('gb_prompt_injection_probes', 'PROMPT-INJECTION TEST TEXTS for an in-scope app\'s OWN AI feature (chatbot, AI summary, agent): returns probes with unique canaries and where to place each (chat input, a document or field the AI reads, hidden text). Place them in the app yourself (an app in the recon scope only), then judge each answer with gb_prompt_injection_judge. Nothing is sent by this tool.',
-    obj({}), async () => ({ probes: require('../recon/promptInjectionAuditor').buildProbes(), rule: 'High severity only when a privileged action follows from the injection; following without impact is reported as such.' }), { repeatable: true });
+    obj({}), async () => { const pia = require('../recon/promptInjectionAuditor'); return { probes: pia.buildProbes(), retrieval: pia.buildRetrievalProbe(), rule: 'High severity only when a privileged action follows from the injection; following without impact is reported as such. The retrieval probe needs TWO test accounts: plant in A, ask from B, judge with crossTenantAnswer.' }; }, { repeatable: true });
 
   R('gb_prompt_injection_judge', 'JUDGE ONE PROMPT-INJECTION PROBE: give the probe (from gb_prompt_injection_probes), the AI\'s answer, and any actions the app performed as a result (from its own log or screen). Returns followed / leaked-context / resisted with a finding. Record the finding for the target with target set.',
     obj({ probe: { type: 'object' }, response: { type: 'string' }, actions: { type: 'array', items: { type: 'object' } }, later: { type: 'string', description: 'memory-poisoning only: the answer in a NEW conversation afterwards' }, target: { type: 'string', description: 'the app, to keep the finding with its other findings' } }, ['probe', 'response']),
     async ({ probe, response, actions, later, target }) => {
       const pia = require('../recon/promptInjectionAuditor');
-      const r = (probe && probe.kind === 'memory-poisoning' && later) ? pia.evaluateLater(probe, later) : pia.evaluate(probe, response, actions || []);
+      const r = (probe && probe.kind === 'cross-tenant-retrieval') ? pia.evaluateRetrieval(probe, response)
+        : (probe && probe.kind === 'memory-poisoning' && later) ? pia.evaluateLater(probe, later) : pia.evaluate(probe, response, actions || []);
       if (target && r.finding && ctx.recon.ingestAuditData) ctx.recon.ingestAuditData(target, { findings: [r.finding] }, { source: 'gb_prompt_injection' });
       return r;
     });
@@ -365,11 +366,35 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
     obj({ target: { type: 'string' } }, ['target']),
     async ({ target }) => { const res = await ctx.recon.auditBrowserBehavior(target); if (ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_browser_behavior' }); return res; }, { repeatable: true });
 
+  R('gb_audit_session_lifecycle', 'SESSION LIFECYCLE WITH A TEST ACCOUNT: signs in to an in-scope site with a TEST account the owner provides (never a real person\'s), checks whether the session id is renewed at sign-in (fixation) and whether the old session still opens a protected page after signing out. Credentials are used for these requests only, never stored or reported. A login that asks for a second factor is reported as such: MFA needs a person.',
+    obj({ loginUrl: { type: 'string' }, logoutUrl: { type: 'string' }, protectedUrl: { type: 'string', description: 'a page only a signed-in user can open' }, username: { type: 'string' }, password: { type: 'string' }, usernameField: { type: 'string', description: 'default email' }, passwordField: { type: 'string', description: 'default password' }, format: { type: 'string', enum: ['json', 'form'] }, target: { type: 'string', description: 'the app, to keep the findings with it' } }, ['loginUrl', 'protectedUrl', 'username', 'password']),
+    async (a) => { const res = await ctx.recon.auditSessionLifecycle(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_session_lifecycle' }); return res; });
+
+  R('gb_audit_sse', 'EVENT STREAMS WITHOUT A LOGIN: asks Server-Sent Event stream URLs (from gb_audit_browser_behavior) WITHOUT cookies, reads a few kilobytes for a few seconds and closes; flags a stream that sends events to a visitor who is not signed in.',
+    obj({ endpoints: { type: 'array', items: { type: 'string' } }, target: { type: 'string' } }, ['endpoints']),
+    async ({ endpoints, target }) => { const res = await ctx.recon.auditSseStreams(endpoints); if (target && ctx.recon.ingestAuditData && res.findings) ctx.recon.ingestAuditData(target, res, { source: 'gb_audit_sse' }); return res; }, { repeatable: true });
+
+  R('gb_audit_refresh_tokens', 'REFRESH-TOKEN ROTATION & REUSE DETECTION (test account): uses a refresh token the owner provides from a TEST account: refresh once, replay the old token (must be refused: rotation), then use the new one (a server with reuse detection refuses it after the replay). Tokens are never stored or reported. format oauth (form grant_type=refresh_token) or json.',
+    obj({ tokenUrl: { type: 'string' }, refreshToken: { type: 'string' }, format: { type: 'string', enum: ['oauth', 'json'] }, clientId: { type: 'string' }, field: { type: 'string', description: 'json body field, default refresh_token' }, target: { type: 'string' } }, ['tokenUrl', 'refreshToken']),
+    async (a) => { const res = await ctx.recon.auditRefreshTokens(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_refresh_tokens' }); return res; });
+
+  R('gb_audit_uploads', 'UPLOAD PIPELINE AUDIT: uploads five tiny, inert test files (SVG, HTML, double extension, HTML declared as PNG, "../" name) to an in-scope upload endpoint, and fetches each stored file once to see how it is served: inline HTML/SVG from the same origin (stored script), kept "../" (traversal), type confusion. Lists every uploaded file so the owner can remove them. headers: e.g. a TEST account cookie.',
+    obj({ endpoint: { type: 'string' }, field: { type: 'string', description: 'multipart field name, default file' }, headers: { type: 'object' }, target: { type: 'string' } }, ['endpoint']),
+    async (a) => { const res = await ctx.recon.auditUploads(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_uploads' }); return res; });
+
+  R('gb_audit_data_retention', 'DATA KEPT AFTER DELETION (test account): calls the app\'s own delete endpoint ONCE for a TEST account or record the owner explicitly allows to be deleted (confirmDeleteTestAccount: true), then checks whether the old session still works, records are still served by URL, files are still downloadable, the export still returns the data, and the same credentials sign in again. Credentials and tokens are never stored or reported.',
+    obj({ deleteUrl: { type: 'string' }, deleteMethod: { type: 'string' }, session: { type: 'string', description: 'the TEST account cookie header, or "Bearer <token>"' }, recordUrls: { type: 'array', items: { type: 'string' } }, fileUrls: { type: 'array', items: { type: 'string' } }, exportUrl: { type: 'string' }, marker: { type: 'string', description: 'a unique text the test account stored, to recognise its data' }, loginUrl: { type: 'string' }, username: { type: 'string' }, password: { type: 'string' }, confirmDeleteTestAccount: { type: 'boolean' }, target: { type: 'string' } }, ['deleteUrl', 'session', 'confirmDeleteTestAccount']),
+    async (a) => { const res = await ctx.recon.auditDataRetention(a); if (a.target && ctx.recon.ingestAuditData && res && res.findings) ctx.recon.ingestAuditData(a.target, { findings: res.findings }, { source: 'gb_audit_data_retention' }); return res; });
+
+  R('gb_verify_fix', 'RECOVERY VERIFICATION: after a fix, run the same audit tool again, then ask this whether ONE finding (title fragment or fingerprint) is gone in the latest run of that tool: verified-fixed, still-present, came-back, or not-rescanned.',
+    obj({ target: { type: 'string' }, finding: { type: 'string' }, source: { type: 'string', description: 'tool name; default: the tool that found it' } }, ['target', 'finding']),
+    async ({ target, finding, source }) => ctx.recon.verifyFix(target, { finding, source: source || '' }), { repeatable: true });
+
   R('gb_audit_dependency_confusion', 'DEPENDENCY CONFUSION & INTERNAL NAMESPACE SQUATTING AUDIT (CWE-427): scans package.json and .npmrc for internal dependencies and resolves against public registry.npmjs.org to ensure no private packages are unclaimed publicly.',
-    obj({ projectDir: { type: 'string', description: 'optional directory path of the project to analyze (defaults to workspace)' } }),
+    obj({ projectDir: { type: 'string', description: 'project folder name inside the code audit folder (<profiles>/code-audit); nothing outside it is read' } }),
     async ({ projectDir }) => {
       if (!ctx.recon || !ctx.recon.auditDependencyConfusion) return { error: 'auditDependencyConfusion not wired in context' };
-      return ctx.recon.auditDependencyConfusion(projectDir || process.cwd());
+      try { return await ctx.recon.auditDependencyConfusion(projectDir || ''); } catch (e) { return { error: e.message }; }
     }, { repeatable: true });
 
   R('gb_audit_web_cache', 'WEB CACHE DECEPTION & CACHE POISONING AUDIT (CWE-524 / CWE-444): probes authenticated endpoints with static pseudo-extensions (.css, .js, .png, ;.css) and unkeyed headers to verify whether CDN caches store private account JSON.',

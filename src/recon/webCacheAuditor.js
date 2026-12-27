@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * webCacheAuditor.js — Web Cache Deception & Cache Poisoning Auditor (CWE-524 / CWE-444)
  *
@@ -81,7 +82,7 @@ async function auditWebCacheDeception(targetUrl, options = {}) {
     }
   }
 
-  const endpointsToTest = Array.from(new Set(candidateEndpoints)).slice(0, 5);
+  const endpointsToTest = Array.from(new Set(withGivenPath(u, candidateEndpoints))).slice(0, 5);
 
   for (const ep of endpointsToTest) {
     const cleanEp = ep.startsWith('/') ? ep : '/' + ep;

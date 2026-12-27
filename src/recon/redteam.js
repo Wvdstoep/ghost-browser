@@ -13,7 +13,7 @@ const SENSITIVE_PATHS = [
   { path: '/actuator/health', name: 'Spring Boot Actuator Health', risk: 'MEDIUM', match: (body) => body.includes('"status"') },
   { path: '/metrics', name: 'Prometheus / Internal Metrics', risk: 'MEDIUM', match: (body) => body.includes('process_cpu') || body.includes('http_requests') },
   { path: '/swagger.json', name: 'Swagger / OpenAPI Specification', risk: 'LOW', match: (body) => body.includes('"swagger"') || body.includes('"openapi"') },
-  { path: '/api-docs', name: 'API Documentation Portal', risk: 'LOW', match: (body) => body.includes('swagger') || body.includes('api') },
+  { path: '/api-docs', name: 'API Documentation Portal', risk: 'LOW', match: (body) => /swagger-ui|"swagger"\s*:|"openapi"\s*:|redoc/i.test(body) },
   { path: '/robots.txt', name: 'Robots Policy File', risk: 'INFO', match: (body) => body.includes('Disallow') }
 ];
 
@@ -71,10 +71,16 @@ async function probeSensitiveEndpoints(rawTarget) {
   const targetUrl = new URL(base);
 
   const findings = [];
+  /* SOFT 404 (2026-12-27, found by the labelled corpus): a single-page app answers every path with its index page and
+     HTTP 200, so "200 and the body mentions api" was a finding on every SPA. A path that cannot exist is asked first;
+     a response that is that same page is not the file being looked for. */
+  const missing = await httpRequest(`${targetUrl.origin}/__gb_not_here_${Date.now().toString(36)}`);
+  const softBody = missing.status === 200 && missing.body ? String(missing.body) : null;
+  const sameAsMissing = (body) => softBody !== null && (body === softBody || Math.abs(body.length - softBody.length) <= Math.max(16, softBody.length * 0.02));
   for (const item of SENSITIVE_PATHS) {
     const checkUrl = `${targetUrl.origin}${item.path}`;
     const res = await httpRequest(checkUrl);
-    if (res.status === 200 && res.body && item.match(res.body)) {
+    if (res.status === 200 && res.body && !sameAsMissing(String(res.body)) && item.match(res.body)) {
       findings.push({
         path: item.path,
         url: checkUrl,

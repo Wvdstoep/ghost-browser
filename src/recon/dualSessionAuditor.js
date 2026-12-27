@@ -96,6 +96,7 @@ async function auditDualTenantIsolation({
   tokenA,
   tokenB,
   objectIds = [],
+  objectsOwnedByA = false,   // true: the objectIds are account A's own records (2026-12-27, see below)
   pageA,
   pageB
 } = {}) {
@@ -160,9 +161,15 @@ async function auditDualTenantIsolation({
       if (bothSucceeded) {
         // Compare bodies to detect if Tenant B received Tenant A's private record
         const identical = resA.body && resB.body && (resA.body === resB.body);
-        if (identical) {
+        /* OWNERSHIP DECIDES (2026-12-27, a false positive found by the labelled corpus): two accounts getting the same
+           record is also what a SHARED record looks like (a catalogue item every user may see). Only when the ids are
+           known to be account A's own is it a confirmed cross-tenant read; otherwise it is listed to be checked. */
+        if (identical && !objectsOwnedByA) {
+          findings.push({ severity: 'INFO', key: 'possible_bola', title: `Both accounts read resource '${id}' identically: shared, or cross-tenant? Run again with account A's own ids (objectsOwnedByA)`, targetUrl: testUrl, cwe: 'CWE-639' });
+        } else if (identical) {
           findings.push({
             severity: 'CRITICAL',
+            key: 'bola',
             title: `Confirmed BOLA / IDOR: Cross-Tenant Access to Resource '${id}'`,
             cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key (BOLA)',
             cvss: 8.8,

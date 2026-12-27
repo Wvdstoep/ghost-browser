@@ -68,6 +68,25 @@ class SettingsState {
     /* The phone's two background permissions ("Display over other apps", battery). False = allowed or not a phone. */
     val needOverlay = mutableStateOf(false)
     val needBattery = mutableStateOf(false)
+    /* Settings ▸ Security (2026-12-27): what the host read from /v1/audit, /v1/device/tokens and /v1/recon/scope. */
+    var security = SecurityUi()   // a host may hand in its own, kept across recompositions
+}
+
+/** One audit log entry as the Security page lists it. */
+data class AuditEntryUi(val seq: Int, val at: String, val action: String, val outcome: String, val who: String, val target: String)
+/** One device or machine sign-in: kind is phone | connector | machine. */
+data class SecurityDeviceUi(val id: String, val name: String, val kind: String, val lastUsed: String)
+/** Settings ▸ Security: filled by the host (each surface parses the JSON itself; commonMain carries no JSON lib). */
+class SecurityUi {
+    val loaded = mutableStateOf(false)
+    val error = mutableStateOf("")
+    val chainOk = mutableStateOf<Boolean?>(null)
+    val chainLine = mutableStateOf("")            // "Chain verifies · 42 entries · anchors match"
+    val lastHash = mutableStateOf("")
+    val entries = mutableStateOf<List<AuditEntryUi>>(emptyList())
+    val devices = mutableStateOf<List<SecurityDeviceUi>>(emptyList())
+    val scopeDomains = mutableStateOf<List<String>>(emptyList())
+    val ownApps = mutableStateOf<List<String>>(emptyList())
 }
 
 /** The phone's on-device model: a switch, a choice, a download. */
@@ -116,6 +135,11 @@ class SettingsHandlers(
     val onOpenAppControl: (() -> Unit)? = null,
     /* The phone: Wake Claude, notifications of the apps the owner picks wake her Claude routine. Null hides it. */
     val onOpenWakeClaude: (() -> Unit)? = null,
+    /* Settings ▸ Security (2026-12-27). Null onLoadSecurity hides the category. */
+    val onLoadSecurity: (() -> Unit)? = null,
+    val onRevokeDevice: ((String) -> Unit)? = null,
+    val onOpenAuditPage: (() -> Unit)? = null,
+    val onOpenScopePage: (() -> Unit)? = null,
 )
 
 /**
@@ -187,6 +211,7 @@ fun SettingsScreenShared(
         add("AI & training")
         add("Browser")
         if (state.deviceKind.value == "web") add("Profiles & devices")
+        if (h.onLoadSecurity != null) add("Security")
         add("Activity")
     }
     var selected by remember { mutableStateOf("Account") }
@@ -280,6 +305,10 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
                 Column(Modifier.weight(1f)) { ProfilesSection(state, h) }
                 Column(Modifier.weight(1f)) { DevicesSection(state, h) }
             }
+            "Security" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AuditSection(state.security, h) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { SignInsSection(state.security, h); ScopeSection(state.security, h); ProtectionsSection() }
+            }
             "Activity" -> ActivitySection(state, h)
         } else when (section) {
             "Account" -> {
@@ -295,6 +324,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
             "AI & training" -> { ModelSection(model, h.aiModel, state.local.value, h); TrainingSection(state, h) }
             "Browser" -> { AppearanceSection(state, h); browserExtra?.invoke(); NetworkSection(state, h); DownloadsSection(h) }
             "Profiles & devices" -> { ProfilesSection(state, h); DevicesSection(state, h) }
+            "Security" -> { AuditSection(state.security, h); SignInsSection(state.security, h); ScopeSection(state.security, h); ProtectionsSection() }
             "Activity" -> ActivitySection(state, h)
         }
         Spacer(Modifier.height(18.dp))
@@ -508,6 +538,89 @@ private fun DevicesSection(s: SettingsState, h: SettingsHandlers) {
             }
         }
         TextButton(onClick = h.onOpenHub) { Text("Open full Device Hub", color = Brand) }
+    }
+}
+
+/*
+ * SETTINGS ▸ SECURITY (2026-12-27). What protects this browser, made visible: the audit log of sensitive actions with
+ * its chain and anchor check, every device, connector and machine that holds a sign-in (and a Revoke for each), and
+ * what the security scans may reach. Everything here was only reachable over the API or the assistant before.
+ */
+@Composable
+private fun AuditSection(sec: SecurityUi, h: SettingsHandlers) {
+    val cs = MaterialTheme.colorScheme
+    LaunchedEffect(Unit) { if (!sec.loaded.value) h.onLoadSecurity?.invoke() }
+    SettingsCard("Audit log", "Every sensitive action: sign-ins, tokens, devices, scope, settings, approvals, roles, scans") {
+        if (sec.error.value.isNotBlank()) Text(sec.error.value, color = cs.error, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(when (sec.chainOk.value) { true -> Brand; false -> cs.error; null -> cs.onSurfaceVariant }))
+            Spacer(Modifier.width(8.dp))
+            Text(sec.chainLine.value.ifBlank { if (sec.loaded.value) "—" else "loading…" }, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            h.onLoadSecurity?.let { TextButton(onClick = it) { Text("Refresh", color = Brand) } }
+        }
+        if (sec.lastHash.value.isNotBlank()) Text("latest hash " + sec.lastHash.value, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(8.dp))
+        val list = sec.entries.value
+        if (list.isEmpty()) Text(if (sec.loaded.value) "Nothing recorded yet." else "", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            list.take(30).forEach { e ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(cs.surfaceVariant).padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(e.action + if (e.outcome == "refused") " (refused)" else "", fontSize = 12.sp, color = if (e.outcome == "refused") cs.error else cs.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(e.who, fontSize = 10.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(e.at, fontSize = 10.sp, color = cs.onSurfaceVariant, maxLines = 1)
+                }
+            }
+        }
+        h.onOpenAuditPage?.let { SGhost("Open the full audit log", Modifier.fillMaxWidth(), it) }
+        SNote("Each entry carries the hash of the one before it and a copy of each hash is kept on a second volume, so an entry changed, removed or inserted afterwards shows here as a broken chain. Keep the latest hash somewhere else if you want proof later that nothing was rewritten.")
+    }
+}
+
+@Composable
+private fun SignInsSection(sec: SecurityUi, h: SettingsHandlers) {
+    val cs = MaterialTheme.colorScheme
+    SettingsCard("Devices, connectors and machines", "Everything that holds a sign-in to this browser") {
+        val ds = sec.devices.value
+        if (ds.isEmpty()) Text(if (sec.loaded.value) "No device sign-ins." else "", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ds.forEach { d ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(cs.surfaceVariant).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(d.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(when (d.kind) { "machine" -> "machine · training only"; "connector" -> "connector · not the owner"; else -> "your device" } + (if (d.lastUsed.isNotBlank()) " · used " + d.lastUsed else ""), color = cs.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    h.onRevokeDevice?.let { revoke -> TextButton(onClick = { revoke(d.id) }) { Text("Revoke", color = cs.error, fontSize = 12.sp) } }
+                }
+            }
+        }
+        SNote("A machine token (a rented GPU) reaches only the training routes; a connector sees what you see but cannot manage tokens, the scope or the settings that decide where data goes. Unused sign-ins expire on their own: machines after 14 days, others after 120.")
+    }
+}
+
+@Composable
+private fun ScopeSection(sec: SecurityUi, h: SettingsHandlers) {
+    val cs = MaterialTheme.colorScheme
+    SettingsCard("Security scope", "What the security scans may reach") {
+        val all = sec.scopeDomains.value.map { "$it (declared)" } + sec.ownApps.value.map { "$it (your app)" }
+        if (all.isEmpty()) Text(if (sec.loaded.value) "Only your own apps. No domains declared." else "", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        else all.take(12).forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        h.onOpenScopePage?.let { SGhost("Manage the scope", Modifier.fillMaxWidth(), it) }
+        SNote("A target must be one of your apps or a domain you declared, AND resolve to a public address. Declare a domain only when you own it or have written permission to test it.")
+    }
+}
+
+@Composable
+private fun ProtectionsSection() {
+    val cs = MaterialTheme.colorScheme
+    SettingsCard("What protects this browser", "Always on") {
+        listOf(
+            "Its own cluster account; it can start only a recording Job (admission rule)",
+            "Page text is data for the agent, never instructions",
+            "No credential of this browser is sent to a model",
+            "Navigation and fetches reach the public internet only",
+            "Device tokens stored as hashes; idle sign-ins expire",
+            "Model adapters sealed and checked before use",
+        ).forEach { Text("• $it", fontSize = 12.sp, color = cs.onSurface, lineHeight = 17.sp) }
     }
 }
 

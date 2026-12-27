@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * sqliTimingAuditor.js — Statistical Timing Differential & Non-Destructive SQLi Verifier (CWE-89)
  *
@@ -98,7 +99,7 @@ async function auditSqliTimingDifferential(targetUrl, options = {}) {
 
   const candidateParams = ['id', 'q', 'search', 'category', 'filter', 'sort'];
 
-  for (const ep of candidateEndpoints.slice(0, 3)) {
+  for (const ep of withGivenPath(u, candidateEndpoints).slice(0, 3)) {
     for (const param of candidateParams.slice(0, 2)) {
       // 1. Establish baseline latency (T0)
       const baseProbeUrl = `${origin}${ep.startsWith('/') ? ep : '/' + ep}?${encodeURIComponent(param)}=test_baseline_${Date.now()}`;

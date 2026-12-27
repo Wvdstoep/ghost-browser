@@ -81,6 +81,18 @@ function generateCanary() {
 /**
  * Analyzes whether a reflected canary preserves dangerous unescaped delimiters
  */
+/** The string delimiter open at the end of a piece of script (' " or `), or null in bare code. Comments are rare in
+    reflected positions and are not tracked. */
+function jsStringDelimiter(prefix) {
+  let q = null;
+  for (let i = 0; i < prefix.length; i++) {
+    const c = prefix[i];
+    if (q) { if (c === '\\') { i++; continue; } if (c === q) q = null; }
+    else if (c === '"' || c === "'" || c === '`') q = c;
+  }
+  return q;
+}
+
 function analyzeReflectionContext(body, canary) {
   if (!body || !body.includes(canary.id)) {
     return { reflected: false };
@@ -132,8 +144,35 @@ function analyzeReflectionContext(body, canary) {
   } else if (context === 'HTML_ATTRIBUTE' && (body.includes(`${canary.id}"`) || body.includes(`${canary.id}'`)) && !isBackslashEscaped) {
     dangerous = true;
     reason = 'Canary quotes (\', ") reflected raw inside attribute boundary without escaping (&quot;, &#39;). Allows attribute breakout.';
-  } else if (context === 'SCRIPT_BLOCK' && !isJsonScript && !isBackslashEscaped) {
-    if (rawLt || body.includes(`${canary.id}"`) || body.includes(`${canary.id}'`)) {
+  } else if (context === 'SCRIPT_BLOCK' && !isJsonScript) {
+    /*
+     * WHICH STRING IS IT IN (2026-12-27, a false positive found by the labelled corpus). Inside a JS string only that
+     * string's own delimiter (unescaped) or a closing </script> breaks out; a raw quote of the OTHER kind, or a raw
+     * <tag>, is just text. The delimiter is read by walking the script up to the reflection, escapes included.
+     * Outside any string (bare code), any raw quote or angle bracket counts, as before.
+     */
+    const scriptStart = body.indexOf('>', lastScriptOpen) + 1;
+    const delim = jsStringDelimiter(body.substring(scriptStart, idx));
+    /* Only the REFLECTED characters count: walk the probe's delimiters as they came back, allowing a backslash the page
+       inserted before one (escaped), and stop at the first one that came back changed (encoded). */
+    const unescapedRaw = [];
+    let at = idx + canary.id.length;
+    for (const ch of canary.delimiters || '') {
+      let escaped = false;
+      if (body[at] === '\\') { escaped = true; at++; }
+      if (body[at] !== ch) break;
+      if (!escaped) unescapedRaw.push(ch);
+      at++;
+    }
+    const segment = body.substring(idx, at);
+    const closesScript = /<\/script/i.test(segment);
+    const breaks = (q) => unescapedRaw.includes(q);
+    if (delim) {
+      if (breaks(delim) || closesScript) {
+        dangerous = true;
+        reason = `Canary closed the enclosing ${delim === '`' ? 'template' : 'string'} literal (${delim}) inside an executable <script> without escaping. Allows string literal breakout.`;
+      }
+    } else if (!isBackslashEscaped && (rawLt || body.includes(`${canary.id}"`) || body.includes(`${canary.id}'`))) {
       dangerous = true;
       reason = 'Canary quotes reflected raw inside executable <script> context without backslash escaping. Allows string literal breakout.';
     }

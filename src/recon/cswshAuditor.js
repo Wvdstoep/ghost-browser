@@ -1,4 +1,5 @@
 'use strict';
+const { withGivenPath } = require('./givenPath');
 /**
  * cswshAuditor.js — Cross-Site WebSocket Hijacking (CSWSH) Origin Handshake Auditor (CWE-1385)
  *
@@ -102,7 +103,7 @@ async function auditCrossSiteWebSocketHijacking(targetUrl, options = {}) {
 
   let activeWsPath = null;
 
-  for (const p of candidatePaths) {
+  for (const p of withGivenPath(u, candidatePaths)) {
     // 1. Legitimate Origin Handshake
     const legitimateRes = await sendHandshake(host, port, isTls, p, targetOrigin);
     const legitimateStatus = parseStatus(legitimateRes.raw);
