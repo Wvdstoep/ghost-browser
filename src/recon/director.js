@@ -1,0 +1,166 @@
+'use strict';
+/*
+ * THE RECON DIRECTOR — the whole recon from one URL or IP, with no agent and no model (2026-12-27).
+ *
+ * The recon modules call no LLM (they are plain functions over HTTP and the page). The only thing the agent was
+ * doing for a scan was DECIDING which module to run next and feeding one stage's output into the next. That decision
+ * is a fixed dependency order, so it does not need a model: this runs the full applicable set in stages, carries what
+ * each stage learns into the ones after it (subdomains and endpoints discovered early become the targets of the
+ * per-endpoint audits), and correlates everything into chains at the end.
+ *
+ * Two honest limits:
+ *   - PAGE modules (DOM sinks, client libraries, in-browser behaviour, the SPA crawl) need a real browser PAGE — not
+ *     an agent, a Playwright page. The caller passes one; without it those stages are skipped and said so.
+ *   - AUTHENTICATED / state-changing modules (session lifecycle, refresh tokens, CSRF, data retention, uploads,
+ *     cross-tenant, password reset) need a TEST account and the owner's go-ahead. They are listed as "needs a test
+ *     account", never run automatically.
+ *
+ * Every step is also recorded as an EPISODE (what was known, which module ran, what it produced) on the profiles
+ * volume — the training data a future recon POLICY model would learn from (docs/SECURITY-RECON-MODEL-PLAN.md).
+ * plan() is pure (tested); run() executes a plan against the guarded recon object.
+ */
+const fs = require('fs');
+const path = require('path');
+
+// needs: 'fetch' (HTTP only) · 'page' (a Playwright page) · 'target' (the perimeter bundle) · 'authed' (a test account)
+// arg: how the step's argument is built from the target and what earlier stages found.
+const STAGES = [
+  { stage: 'perimeter', steps: [
+    { module: 'auditTarget', needs: 'target', arg: 'origin', source: 'perimeter' },
+  ] },
+  { stage: 'network', steps: [
+    { module: 'auditPassiveSubdomains', needs: 'fetch', arg: 'host', source: 'subdomains' },
+    { module: 'auditTlsHealth', needs: 'fetch', arg: 'origin', source: 'tls' },
+    { module: 'auditServiceBanners', needs: 'fetch', arg: 'host', source: 'service_banners' },
+    { module: 'auditSubdomainTakeover', needs: 'fetch', arg: 'subdomains', source: 'subdomain_takeover' },
+  ] },
+  { stage: 'transport-and-identity', steps: [
+    { module: 'auditHttpHeaders', needs: 'fetch', arg: 'origin', source: 'headers' },
+    { module: 'auditPolicyQuality', needs: 'fetch', arg: 'origin', source: 'policy_quality' },
+    { module: 'auditCookieIsolation', needs: 'fetch', arg: 'origin', source: 'cookie_isolation' },
+    { module: 'auditTokenRandomness', needs: 'fetch', arg: 'origin', source: 'token_randomness' },
+    { module: 'auditOidcDiscovery', needs: 'fetch', arg: 'origin', source: 'oidc' },
+    { module: 'auditOAuthPkceAndState', needs: 'fetch', arg: 'origin', source: 'oauth_pkce' },
+    { module: 'auditWebauthn', needs: 'fetch', arg: 'origin', source: 'webauthn' },
+  ] },
+  { stage: 'surface', steps: [
+    { module: 'auditSemanticSurface', needs: 'page', arg: 'origin', source: 'semantic_surface', yields: 'endpoints' },
+    { module: 'auditSensitivePaths', needs: 'fetch', arg: 'origin', source: 'sensitive_paths' },
+    { module: 'auditOpenApiContractFuzzing', needs: 'fetch', arg: 'origin', source: 'openapi' },
+  ] },
+  { stage: 'application', steps: [
+    { module: 'auditCanaryReflections', needs: 'page', arg: 'origin', source: 'canary_reflection' },
+    { module: 'auditHttpRequestSmuggling', needs: 'fetch', arg: 'origin', source: 'http_smuggling' },
+    { module: 'auditSqliTimingDifferential', needs: 'fetch', arg: 'endpointsOrOrigin', source: 'sqli_timing' },
+    { module: 'auditPolyglotSsti', needs: 'fetch', arg: 'endpointsOrOrigin', source: 'polyglot_ssti' },
+    { module: 'auditAuthMatrix', needs: 'fetch', arg: 'origin', source: 'auth_matrix' },
+    { module: 'auditApiVersions', needs: 'fetch', arg: 'endpoints', source: 'api_versions' },
+    { module: 'auditGraphqlResilience', needs: 'fetch', arg: 'origin', source: 'graphql' },
+    { module: 'auditWebCacheDeception', needs: 'fetch', arg: 'origin', source: 'web_cache' },
+    { module: 'auditMassAssignment', needs: 'fetch', arg: 'origin', source: 'mass_assignment' },
+    { module: 'auditPathTraversal', needs: 'fetch', arg: 'endpoint', source: 'path_traversal' },
+    { module: 'auditCloudMetadataBoundaries', needs: 'fetch', arg: 'origin', source: 'cloud_metadata' },
+    { module: 'auditCrossSiteWebSocketHijacking', needs: 'fetch', arg: 'origin', source: 'cswsh' },
+    { module: 'auditBusinessLogic', needs: 'fetch', arg: 'origin', source: 'business_logic' },
+  ] },
+  { stage: 'client-side', steps: [
+    { module: 'auditDomSinks', needs: 'page', arg: 'origin', source: 'dom_sinks' },
+    { module: 'auditPostMessages', needs: 'page', arg: 'origin', source: 'postmessage' },
+    { module: 'auditBrowserBehavior', needs: 'page', arg: 'origin', source: 'browser_behavior', yields: 'eventSources' },
+    { module: 'auditKnownVulnLibs', needs: 'page', arg: 'origin', source: 'known_libs' },
+    { module: 'auditStorageHygiene', needs: 'page', arg: 'origin', source: 'storage' },
+  ] },
+  { stage: 'supply-and-secrets', steps: [
+    { module: 'auditVibeSecurity', needs: 'fetch', arg: 'origin', source: 'vibe_security' },
+  ] },
+];
+
+// Only with a test account the owner allows, so never in the automatic sweep: listed for the operator to offer.
+const AUTHED = [
+  { module: 'auditSessionLifecycle', note: 'session fixation & logout' },
+  { module: 'auditRefreshTokens', note: 'refresh-token rotation' },
+  { module: 'auditCsrf', note: 'CSRF on a no-op action' },
+  { module: 'auditDataRetention', note: 'data kept after deletion' },
+  { module: 'auditUploads', note: 'upload pipeline' },
+  { module: 'auditDualTenantIsolation', note: 'cross-tenant isolation (two accounts)' },
+  { module: 'auditPasswordReset', note: 'password-reset flow' },
+  { module: 'auditEnumeration', note: 'account enumeration' },
+];
+
+/**
+ * The ordered schedule for a target. havePage=false drops the page stages. → { origin, host, steps:[{stage,module,needs,source,arg}], skipped:[{module,why}], authed:[...] }
+ */
+function plan(target, { havePage = false } = {}) {
+  let origin = '', host = '';
+  try { const u = new URL(/^[a-z]+:\/\//i.test(String(target)) ? String(target) : 'https://' + String(target)); origin = u.origin; host = u.hostname; } catch { return { error: 'not a URL or IP host' }; }
+  const steps = [], skipped = [];
+  for (const s of STAGES) for (const step of s.steps) {
+    if (step.needs === 'page' && !havePage) { skipped.push({ module: step.module, why: 'needs a browser page' }); continue; }
+    steps.push({ stage: s.stage, ...step });
+  }
+  return { origin, host, steps, skipped, authed: AUTHED.map((a) => ({ ...a, needs: 'a test account' })) };
+}
+
+const episodesFile = () => path.join(process.env.PROFILE_DIR || '/profiles', 'recon-episodes.jsonl');
+function recordEpisode(ep) {
+  try { fs.mkdirSync(path.dirname(episodesFile()), { recursive: true }); fs.appendFileSync(episodesFile(), JSON.stringify(ep) + '\n', { mode: 0o600 }); } catch { /* training data is best-effort */ }
+}
+
+/**
+ * Run a plan. `recon` is the guarded recon object; `pageFor()` returns a Playwright page (or null); `onStep` reports
+ * progress. Builds each step's argument from the target and what earlier steps found, ingests every result into the
+ * target workspace, records an episode, then correlates and reports. No LLM anywhere.
+ */
+async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000 } = {}) {
+  const p = plan(target, { havePage: !!pageFor });
+  if (p.error) return p;
+  const started = Date.now();
+  const ctx = { endpoints: [], subdomains: [], eventSources: [] };
+  const ran = [], failed = [];
+  const argFor = (step) => {
+    switch (step.arg) {
+      case 'origin': return p.origin;
+      case 'host': return p.host;
+      case 'endpoint': return p.origin;
+      case 'subdomains': return ctx.subdomains.length ? { domain: p.host, subdomains: ctx.subdomains } : p.host;
+      case 'endpoints': return { target: p.origin, endpoints: ctx.endpoints };
+      case 'endpointsOrOrigin': return ctx.endpoints.length ? { target: p.origin, endpoints: ctx.endpoints } : p.origin;
+      default: return p.origin;
+    }
+  };
+  for (const step of p.steps) {
+    if (Date.now() - started > maxMs) { failed.push({ module: step.module, why: 'time budget reached' }); break; }
+    const before = { endpoints: ctx.endpoints.length, subdomains: ctx.subdomains.length };
+    onStep({ stage: step.stage, module: step.module, status: 'running' });
+    let res = null, err = null;
+    try {
+      const fn = recon[step.module];
+      if (typeof fn !== 'function') throw new Error('not wired');
+      res = step.needs === 'page' ? await fn(await pageFor(), p.origin) : await fn(argFor(step));
+    } catch (e) { err = String(e && e.message || e).slice(0, 160); }
+    const findings = (res && (res.findings || [])) || [];
+    if (res && !err) {
+      try { if (recon.ingestAuditData) recon.ingestAuditData(p.origin, res.findings ? res : { findings }, { source: step.source }); } catch { /* keep going */ }
+      // carry discoveries forward
+      if (Array.isArray(res.endpoints)) ctx.endpoints = [...new Set([...ctx.endpoints, ...res.endpoints.map((e) => (typeof e === 'string' ? e : e && (e.url || e.endpoint))).filter(Boolean)])].slice(0, 200);
+      if (Array.isArray(res.liveSubdomains || res.subdomains)) ctx.subdomains = [...new Set([...ctx.subdomains, ...(res.liveSubdomains || res.subdomains).map((s) => (typeof s === 'string' ? s : s && s.subdomain)).filter(Boolean)])].slice(0, 200);
+      if (Array.isArray(res.observed && res.observed.eventSources)) ctx.eventSources = res.observed.eventSources;
+      ran.push({ module: step.module, findings: findings.length });
+    } else failed.push({ module: step.module, why: err || 'no result' });
+    recordEpisode({ at: new Date().toISOString(), target: p.origin, stage: step.stage, module: step.module, before, findings: findings.length, severities: tally(findings), ok: !err });
+    onStep({ stage: step.stage, module: step.module, status: err ? 'failed' : 'done', findings: findings.length });
+  }
+  // SSE needs the streams the behaviour audit found
+  if (ctx.eventSources.length && typeof recon.auditSseStreams === 'function') {
+    try { const r = await recon.auditSseStreams(ctx.eventSources); if (recon.ingestAuditData && r.findings) recon.ingestAuditData(p.origin, r, { source: 'sse' }); ran.push({ module: 'auditSseStreams', findings: (r.findings || []).length }); } catch { /* fine */ }
+  }
+  const chains = (typeof recon.correlateTarget === 'function' ? recon.correlateTarget(p.origin) : { chains: [] });
+  const report = (typeof recon.buildReport === 'function' ? recon.buildReport(p.origin) : null);
+  return {
+    target: p.origin, ranModules: ran.length, findings: ran.reduce((n, r) => n + r.findings, 0), chains: (chains.chains || []).length,
+    ran, failed, skipped: p.skipped, authedAvailable: p.authed, durationMs: Date.now() - started, report,
+  };
+}
+function tally(findings) { const t = {}; for (const f of findings) { const s = String(f.severity || 'INFO').toUpperCase(); t[s] = (t[s] || 0) + 1; } return t; }
+
+module.exports = { plan, run, STAGES, AUTHED, episodesFile };

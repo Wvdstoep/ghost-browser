@@ -96,6 +96,9 @@ class LocalModelUi {
     val index = mutableStateOf(0)
     val status = mutableStateOf("not downloaded")
     val progress = mutableStateOf(-1)
+    // Device memory, so the owner can see why a model loops or will not load (-1 = unknown / not a phone). 2026-12-27.
+    val freeMemMb = mutableStateOf(-1)
+    val totalMemMb = mutableStateOf(-1)
 }
 
 /** What the page can ask the app to do. A null handler hides its control. */
@@ -449,6 +452,10 @@ private fun ModelSection(ui: AiModelUi, act: AiModelActions, local: LocalModelUi
         if (local != null && h.onSetUseLocal != null) {
             Spacer(Modifier.height(14.dp)); HorizontalDivider(color = cs.outline); Spacer(Modifier.height(10.dp))
             SToggle("Use the on-device model", "Run the agent on this phone without the cluster", local.useLocal.value) { h.onSetUseLocal.invoke(it) }
+            if (local.freeMemMb.value >= 0) {
+                val free = local.freeMemMb.value; val total = local.totalMemMb.value
+                Text("Device memory: ${free} MB free" + (if (total > 0) " of ${total} MB" else ""), color = if (free < 1500) cs.error else cs.onSurfaceVariant, fontSize = 11.sp)
+            }
             Spacer(Modifier.height(8.dp))
             if (local.labels.value.isNotEmpty() && h.onSelectLocalModel != null) {
                 SPick(local.labels.value, local.labels.value.getOrElse(local.index.value) { "" }) { picked -> h.onSelectLocalModel.invoke(local.labels.value.indexOf(picked).coerceAtLeast(0)) }
@@ -458,6 +465,7 @@ private fun ModelSection(ui: AiModelUi, act: AiModelActions, local: LocalModelUi
                 Text(local.status.value, color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 if (h.onDownloadLocalModel != null) SPrimary(if (local.status.value.contains("✓")) "Re-download" else "Download", onClick = h.onDownloadLocalModel)
             }
+            SNote("On a phone the small models (0.5–1.5B) often loop on multi-step tasks and are slow; they are for offline, private use. For security recon you do not need a model at all — run the whole-recon scan (it uses no agent and no model). For stronger agent work, leave the on-device model off and use the cluster model.")
             if (local.progress.value in 0..100) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = { local.progress.value / 100f }, modifier = Modifier.fillMaxWidth(), color = Brand)

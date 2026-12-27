@@ -891,6 +891,13 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
     local.index.value = ui.modelIndex.value
     local.status.value = ui.modelStatus.value
     local.progress.value = ui.modelProgress.value
+    // Free/total device RAM, so the model section can show why a model loops or will not load (owner 2026-12-27).
+    runCatching {
+        val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+        local.freeMemMb.value = (mi.availMem / (1024L * 1024L)).toInt()
+        local.totalMemMb.value = (mi.totalMem / (1024L * 1024L)).toInt()
+    }
     st.local.value = local
     st.needOverlay.value = ui.needOverlay.value
     st.needBattery.value = ui.needBattery.value

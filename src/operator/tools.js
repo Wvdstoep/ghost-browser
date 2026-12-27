@@ -410,6 +410,15 @@ function registerOperatorTools(reg, ctx, { mode = "all" } = {}) {
       finally { await pool.close(s.sessionId, 'recon done').catch(() => {}); }
     }, { repeatable: true });
 
+  R('gb_recon_full', 'WHOLE RECON, NO AGENT: from one URL or IP, runs the entire implemented recon in dependency order with no model — perimeter, network, transport/identity, surface, per-endpoint application audits, client-side (in a throwaway browser page), then correlates the findings into attack chains and builds the report. What each stage finds (subdomains, endpoints, event streams) feeds the stages after it. Authenticated/state-changing audits are listed as needing a test account, never run automatically. dryRun just returns the plan.',
+    obj({ target: { type: 'string', description: 'a URL or IP host, e.g. example.com' }, dryRun: { type: 'boolean' } }, ['target']),
+    async ({ target, dryRun }) => {
+      if (dryRun) return ctx.recon.reconPlan(target, { havePage: true });
+      let s = null; const pageFor = async () => { if (!s) s = await pool.createSession({ owner: 'recon:full', maxConcurrent: 1 }); return pool.get(s.sessionId).page; };
+      try { return await ctx.recon.reconRun(target, { recon: ctx.recon, pageFor, onStep: (st) => ctx.step && ctx.step('note', `recon ${st.stage}/${st.module}: ${st.status}${st.findings ? ' (' + st.findings + ')' : ''}`) }); }
+      finally { if (s) await pool.close(s.sessionId, 'recon done').catch(() => {}); }
+    });
+
   R('gb_engagements', 'CLIENT ENGAGEMENTS: list the open and closed audit engagements (client, authorised domains, window, allowed test types). Read-only; the owner opens and closes an engagement from the console.',
     obj({}), async () => ({ engagements: ctx.recon.listEngagements() }), { repeatable: true });
 

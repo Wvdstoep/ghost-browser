@@ -148,4 +148,6 @@ module.exports = {
   buildReport: require('./report').buildReport,
   reportMarkdown: (t, o) => require('./report').toMarkdown(require('./report').buildReport(t, o)),
   retestTarget: require('./report').retest,
+  reconPlan: require('./director').plan,
+  reconRun: require('./director').run,
 };
