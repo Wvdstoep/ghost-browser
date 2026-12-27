@@ -173,6 +173,10 @@ private fun WebSettingsShared(st: WebState, repo: WebRepo, s: SettingsState, ope
             onRevokeDevice = { id -> repo.revokeDevice(s.security, id) },
             onOpenAuditPage = { openTab("/audit.html") },
             onOpenScopePage = { openTab("/recon-scope.html") },
+            onLoadReconTraining = { repo.loadReconTraining(s.security) },
+            onReconCollect = { repo.reconCollect(s.security) },
+            onReconTrain = { repo.reconTrain(s.security) },
+            onReconScan = { t -> repo.reconScan(s.security, t) },
         )
     }
     Box(Modifier.fillMaxSize()) {

@@ -87,6 +87,17 @@ class SecurityUi {
     val devices = mutableStateOf<List<SecurityDeviceUi>>(emptyList())
     val scopeDomains = mutableStateOf<List<String>>(emptyList())
     val ownApps = mutableStateOf<List<String>>(emptyList())
+    // Recon-training dataset + model (P1, 2026-12-27)
+    val reconEpisodes = mutableStateOf(-1)
+    val reconRuns = mutableStateOf(0)
+    val reconTargets = mutableStateOf(0)
+    val reconCoverage = mutableStateOf("")       // "12/35"
+    val reconReadiness = mutableStateOf(0f)      // 0..1
+    val reconReady = mutableStateOf(false)
+    val reconModelLine = mutableStateOf("")      // "trained 2026-… · 30/35 modules" or "not trained yet"
+    val reconCollectRunning = mutableStateOf(false)
+    val reconScanTarget = mutableStateOf("")
+    val reconBusy = mutableStateOf("")           // a one-line status of the last action
 }
 
 /** The phone's on-device model: a switch, a choice, a download. */
@@ -143,6 +154,11 @@ class SettingsHandlers(
     val onRevokeDevice: ((String) -> Unit)? = null,
     val onOpenAuditPage: (() -> Unit)? = null,
     val onOpenScopePage: (() -> Unit)? = null,
+    // Recon training (P1): load stats, collect from the sandbox, train the model, scan an in-scope target.
+    val onLoadReconTraining: (() -> Unit)? = null,
+    val onReconCollect: (() -> Unit)? = null,
+    val onReconTrain: (() -> Unit)? = null,
+    val onReconScan: ((String) -> Unit)? = null,
 )
 
 /**
@@ -310,7 +326,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
             }
             "Security" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { AuditSection(state.security, h) }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { SignInsSection(state.security, h); ScopeSection(state.security, h); ProtectionsSection() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { SignInsSection(state.security, h); ScopeSection(state.security, h); ReconTrainingSection(state.security, h); ProtectionsSection() }
             }
             "Activity" -> ActivitySection(state, h)
         } else when (section) {
@@ -327,7 +343,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
             "AI & training" -> { ModelSection(model, h.aiModel, state.local.value, h); TrainingSection(state, h) }
             "Browser" -> { AppearanceSection(state, h); browserExtra?.invoke(); NetworkSection(state, h); DownloadsSection(h) }
             "Profiles & devices" -> { ProfilesSection(state, h); DevicesSection(state, h) }
-            "Security" -> { AuditSection(state.security, h); SignInsSection(state.security, h); ScopeSection(state.security, h); ProtectionsSection() }
+            "Security" -> { AuditSection(state.security, h); SignInsSection(state.security, h); ScopeSection(state.security, h); ReconTrainingSection(state.security, h); ProtectionsSection() }
             "Activity" -> ActivitySection(state, h)
         }
         Spacer(Modifier.height(18.dp))
@@ -614,6 +630,35 @@ private fun ScopeSection(sec: SecurityUi, h: SettingsHandlers) {
         else all.take(12).forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         h.onOpenScopePage?.let { SGhost("Manage the scope", Modifier.fillMaxWidth(), it) }
         SNote("A target must be one of your apps or a domain you declared, AND resolve to a public address. Declare a domain only when you own it or have written permission to test it.")
+    }
+}
+
+@Composable
+private fun ReconTrainingSection(sec: SecurityUi, h: SettingsHandlers) {
+    if (h.onLoadReconTraining == null) return
+    val cs = MaterialTheme.colorScheme
+    LaunchedEffect(Unit) { h.onLoadReconTraining.invoke() }
+    SettingsCard("Recon training", "Teach Ghost Browser's own recon model from real scans — no agent, no cloud model") {
+        if (sec.reconEpisodes.value < 0) Text("loading…", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        else {
+            Text("${sec.reconEpisodes.value} episodes · ${sec.reconRuns.value} scan runs · ${sec.reconTargets.value} targets", fontSize = 13.sp)
+            Text("Module coverage: ${sec.reconCoverage.value}", color = cs.onSurfaceVariant, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(progress = { sec.reconReadiness.value.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = if (sec.reconReady.value) Brand else cs.onSurfaceVariant)
+            Text(if (sec.reconReady.value) "Enough data — you can train" else "Collecting data… run more scans and the sandbox", color = if (sec.reconReady.value) Brand else cs.onSurfaceVariant, fontSize = 11.sp)
+            Spacer(Modifier.height(8.dp))
+            Text("Model: ${sec.reconModelLine.value.ifBlank { "not trained yet" }}", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        }
+        if (sec.reconBusy.value.isNotBlank()) { Spacer(Modifier.height(6.dp)); Text(sec.reconBusy.value, color = Brand, fontSize = 11.sp) }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(sec.reconScanTarget.value, { sec.reconScanTarget.value = it }, label = { Text("Scan a target (e.g. my-app.engineer or a workspace app)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+        Spacer(Modifier.height(6.dp))
+        h.onReconScan?.let { scan -> SPrimary("Run the whole recon on this target", Modifier.fillMaxWidth()) { if (sec.reconScanTarget.value.isNotBlank()) scan(sec.reconScanTarget.value.trim()) } }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            h.onReconCollect?.let { col -> SGhost(if (sec.reconCollectRunning.value) "Sandbox running…" else "Collect from the sandbox", Modifier.weight(1f)) { if (!sec.reconCollectRunning.value) col() } }
+            h.onReconTrain?.let { tr -> SGhost("Train the model", Modifier.weight(1f)) { tr() } }
+        }
+        SNote("Every scan records episodes (vuln types and counts only, never credentials or page content). The vulnerable sandbox runs on this browser's localhost only and is torn down after each run. Training runs on the server (the model is tiny) and is triggered from here.")
     }
 }
 

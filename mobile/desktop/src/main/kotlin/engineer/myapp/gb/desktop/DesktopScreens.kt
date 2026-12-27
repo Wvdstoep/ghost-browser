@@ -133,6 +133,17 @@ fun loadFlows(st: DesktopState) = bg {
 }
 
 /* Settings ▸ Security (2026-12-27): the audit log, sign-ins and scope from the cluster browser, parsed here. */
+fun loadReconTraining(sec: engineer.myapp.gb.shared.SecurityUi) = bg {
+    try {
+        val d = JSONObject(Cluster.authed("GET", "/v1/recon/dataset", null)); if (d.has("error")) throw RuntimeException(d.optString("error"))
+        val ds = d.optJSONObject("dataset") ?: JSONObject(); val mo = d.optJSONObject("model") ?: JSONObject(); val col = d.optJSONObject("collect") ?: JSONObject()
+        sec.reconEpisodes.value = ds.optInt("episodes"); sec.reconRuns.value = ds.optInt("runs"); sec.reconTargets.value = ds.optInt("distinctTargets")
+        sec.reconCoverage.value = ds.optString("moduleCoverage"); sec.reconReadiness.value = ds.optDouble("readiness", 0.0).toFloat(); sec.reconReady.value = ds.optBoolean("ready")
+        sec.reconModelLine.value = if (mo.optString("trainedAt").isNotBlank()) "trained ${mo.optString("trainedAt").take(16).replace('T',' ')} · ${mo.optInt("modulesTrained")}/${mo.optInt("modulesTotal")} modules" else "not trained yet"
+        sec.reconCollectRunning.value = col.optBoolean("running")
+    } catch (e: Exception) { sec.reconEpisodes.value = 0; sec.reconModelLine.value = "could not read: ${e.message}" }
+}
+
 fun loadSecurity(sec: engineer.myapp.gb.shared.SecurityUi) = bg {
     try {
         val audit = JSONObject(Cluster.authed("GET", "/v1/audit?limit=30", null))
@@ -1151,6 +1162,10 @@ fun SettingsScreenD(st: DesktopState, onOpenUrl: (String) -> Unit, onOpenDevices
             onLoadPlatforms = { loadPlatforms(st) }, onOpenPlatform = { _, site -> onOpenUrl(site) },
             onRefreshDevices = { loadDevices(st) },
             onLoadSecurity = { loadSecurity(s.security) },
+            onLoadReconTraining = { loadReconTraining(s.security) },
+            onReconCollect = { s.security.reconBusy.value = "starting the sandbox…"; s.security.reconCollectRunning.value = true; bg { try { Cluster.authed("POST", "/v1/recon/collect", "{}"); s.security.reconBusy.value = "sandbox running — a few minutes" } catch (e: Exception) { s.security.reconBusy.value = "collect failed: ${e.message}"; s.security.reconCollectRunning.value = false }; Thread.sleep(4000); loadReconTraining(s.security) } },
+            onReconTrain = { s.security.reconBusy.value = "training…"; bg { try { val r = JSONObject(Cluster.authed("POST", "/v1/recon/train", "{}")); s.security.reconBusy.value = if (r.optBoolean("trained")) "model trained" else "train: ${r.optString("error")}" } catch (e: Exception) { s.security.reconBusy.value = "train failed: ${e.message}" }; loadReconTraining(s.security) } },
+            onReconScan = { t -> s.security.reconBusy.value = "scanning $t (no agent)…"; bg { try { val r = JSONObject(Cluster.authed("POST", "/v1/recon/full", JSONObject().put("target", t).toString())); s.security.reconBusy.value = if (r.has("error")) "scan: ${r.optString("error")}" else "scanned $t: ${r.optInt("ranModules")} modules, ${r.optInt("findings")} findings, ${r.optInt("chains")} chains" } catch (e: Exception) { s.security.reconBusy.value = "scan failed: ${e.message}" }; loadReconTraining(s.security) } },
             onRevokeDevice = { id -> bg { try { Cluster.authed("DELETE", "/v1/device/tokens/" + java.net.URLEncoder.encode(id, "UTF-8"), null) } catch (e: Exception) { }; loadSecurity(s.security) } },
             onOpenAuditPage = { onOpenUrl(Cluster.clusterUrl.trimEnd('/') + "/audit.html") },
             onOpenScopePage = { onOpenUrl(Cluster.clusterUrl.trimEnd('/') + "/recon-scope.html") },

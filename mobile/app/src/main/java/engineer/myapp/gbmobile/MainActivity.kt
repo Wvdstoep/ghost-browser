@@ -2521,9 +2521,48 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         }
         assistantRefreshChats()
     }
+    /*
+     * THE WHOLE RECON WITH NO AGENT (owner 2026-12-27). In the recon chat, a bare target or "/recon <target>" /
+     * "full recon <target>" runs the DIRECTOR (gb_recon_full) — the entire recon with no LLM, no local model, no
+     * Ollama — and shows the result as a chat turn. The agent is only used for a worded recon question. This is how
+     * the director lives in the chat.
+     */
+    private fun reconTargetIn(text: String): String? {
+        val t = text.trim()
+        val m = Regex("^(?:/recon|recon|full recon|scan)\\s+(\\S+)$", RegexOption.IGNORE_CASE).find(t)
+        if (m != null) return m.groupValues[1]
+        if (Regex("^(?:https?://)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?::\\d+)?/?$", RegexOption.IGNORE_CASE).matches(t)) return t
+        return null
+    }
+    private fun runDirectorInChat(target: String) {
+        val now = System.currentTimeMillis()
+        ASSIST.chat.value = (ASSIST.chat.value ?: engineer.myapp.gb.shared.AssistantChatView("recon-" + now, "Recon " + target, emptyList(), null, "recon"))
+            .let { c -> c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("user", target, now),
+                live = engineer.myapp.gb.shared.AssistantLive("recon-" + now, "running the whole recon on " + target + " — no agent", 1, emptyList(),
+                    listOf(engineer.myapp.gb.shared.AssistantStep("recon", "Director", "", "perimeter → network → surface → application → client-side → chains")), now)) }
+        shellUi.agentBusy.value = true
+        agentExec.execute {
+            try {
+                val r = JSONObject(apiAwait("POST", "/v1/recon/full", JSONObject().put("target", target).toString()))
+                val reply: String; val status: String
+                if (r.has("error")) { reply = "Could not scan " + target + ": " + r.optString("error"); status = "error" }
+                else {
+                    val chains = r.optJSONObject("report")?.optJSONArray("chains")
+                    val sb = StringBuilder("### Whole recon on " + target + " (no agent)\n")
+                    sb.append("- Modules run: " + r.optInt("ranModules") + "\n- Findings: " + r.optInt("findings") + "\n- Attack chains: " + r.optInt("chains") + "\n")
+                    if (chains != null && chains.length() > 0) { sb.append("\n**Chains (validate before reporting):**\n"); for (i in 0 until minOf(chains.length(), 6)) { val c = chains.getJSONObject(i); sb.append("- [" + c.optString("severity") + "] " + c.optString("title") + "\n") } }
+                    sb.append("\nEpisodes were recorded for training. Open Settings \u25b8 Security \u25b8 Recon training to see the dataset and train the model.")
+                    reply = sb.toString(); status = "done"
+                }
+                runOnUiThread { val c = ASSIST.chat.value; if (c != null) ASSIST.chat.value = c.copy(live = null, turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant", reply, System.currentTimeMillis(), status = status)); shellUi.agentBusy.value = false }
+            } catch (e: Exception) { runOnUiThread { val c = ASSIST.chat.value; if (c != null) ASSIST.chat.value = c.copy(live = null, turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant", "Recon failed: " + e.message, System.currentTimeMillis(), status = "error")); shellUi.agentBusy.value = false } }
+        }
+    }
+
     private fun assistantSend(text: String) {
         if (text.isBlank()) return
         val currentAgent = shellUi.assistant.selectedAgent.value
+        if (currentAgent == "recon" && vm.clusterUrl.trim().isNotEmpty()) { val tgt = reconTargetIn(text); if (tgt != null) { runDirectorInChat(tgt); return } }
         if (currentAgent == "recon" && vm.clusterUrl.trim().isEmpty()) {
             ASSIST.chat.value?.let { c -> ASSIST.chat.value = c.copy(turns = c.turns +
                 engineer.myapp.gb.shared.AssistantTurn("user", text, System.currentTimeMillis())) }
@@ -3982,9 +4021,36 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         runOnUiThread { shellUi.screen.value = "browser"; newTab(url = base + path) }
     }
 
+    // Recon training (P1): dataset stats, sandbox collect, train, and a full no-agent scan — all via /v1/recon/* (2026-12-27).
+    private fun loadReconTraining() {
+        if (vm.clusterUrl.trim().isEmpty()) { securityUi.reconEpisodes.value = 0; securityUi.reconModelLine.value = "connect to your cluster first"; return }
+        agentExec.execute {
+            try {
+                val d = JSONObject(apiAwait("GET", "/v1/recon/dataset", null))
+                val ds = d.optJSONObject("dataset") ?: JSONObject(); val mo = d.optJSONObject("model") ?: JSONObject(); val col = d.optJSONObject("collect") ?: JSONObject()
+                runOnUiThread {
+                    securityUi.reconEpisodes.value = ds.optInt("episodes"); securityUi.reconRuns.value = ds.optInt("runs"); securityUi.reconTargets.value = ds.optInt("distinctTargets")
+                    securityUi.reconCoverage.value = ds.optString("moduleCoverage"); securityUi.reconReadiness.value = ds.optDouble("readiness", 0.0).toFloat(); securityUi.reconReady.value = ds.optBoolean("ready")
+                    securityUi.reconModelLine.value = if (mo.optString("trainedAt").isNotBlank()) "trained ${mo.optString("trainedAt").take(16).replace('T',' ')} · ${mo.optInt("modulesTrained")}/${mo.optInt("modulesTotal")} modules" else "not trained yet"
+                    securityUi.reconCollectRunning.value = col.optBoolean("running")
+                }
+            } catch (e: Exception) { runOnUiThread { securityUi.reconEpisodes.value = 0; securityUi.reconModelLine.value = "could not read: ${e.message}" } }
+        }
+    }
+    private fun reconCollect() { if (vm.clusterUrl.trim().isEmpty()) return; securityUi.reconBusy.value = "starting the sandbox…"; securityUi.reconCollectRunning.value = true
+        agentExec.execute { try { apiAwait("POST", "/v1/recon/collect", "{}"); runOnUiThread { securityUi.reconBusy.value = "sandbox running — this takes a few minutes" } } catch (e: Exception) { runOnUiThread { securityUi.reconBusy.value = "collect failed: ${e.message}"; securityUi.reconCollectRunning.value = false } }; Thread.sleep(4000); loadReconTraining() } }
+    private fun reconTrain() { if (vm.clusterUrl.trim().isEmpty()) return; securityUi.reconBusy.value = "training…"
+        agentExec.execute { try { val r = JSONObject(apiAwait("POST", "/v1/recon/train", "{}")); runOnUiThread { securityUi.reconBusy.value = if (r.optBoolean("trained")) "model trained" else "train: ${r.optString("error")}" } } catch (e: Exception) { runOnUiThread { securityUi.reconBusy.value = "train failed: ${e.message}" } }; loadReconTraining() } }
+    private fun reconScan(target: String) { if (vm.clusterUrl.trim().isEmpty() || target.isBlank()) return; securityUi.reconBusy.value = "scanning $target (no agent)…"
+        agentExec.execute { try { val r = JSONObject(apiAwait("POST", "/v1/recon/full", JSONObject().put("target", target).toString())); runOnUiThread { securityUi.reconBusy.value = if (r.has("error")) "scan: ${r.optString("error")}" else "scanned $target: ${r.optInt("ranModules")} modules, ${r.optInt("findings")} findings, ${r.optInt("chains")} chains" } } catch (e: Exception) { runOnUiThread { securityUi.reconBusy.value = "scan failed: ${e.message}" } }; loadReconTraining() } }
+
     private fun buildSettingsActions() = engineer.myapp.gbmobile.ui.SettingsActions(
         security = securityUi,
         onLoadSecurity = { loadSecurity() },
+        onLoadReconTraining = { loadReconTraining() },
+        onReconCollect = { reconCollect() },
+        onReconTrain = { reconTrain() },
+        onReconScan = { t -> reconScan(t) },
         onRevokeDevice = { id -> agentExec.execute { try { apiAwait("DELETE", "/v1/device/tokens/" + java.net.URLEncoder.encode(id, "UTF-8"), null) } catch (e: Exception) { }; loadSecurity() } },
         onOpenAuditPage = { openClusterPage("/audit.html") },
         onOpenScopePage = { openClusterPage("/recon-scope.html") },

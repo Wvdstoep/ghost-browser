@@ -94,3 +94,25 @@ describe('the App Map surfaces every scan and the chain trigger (owner 2026-12-2
     for (const p of prompts) expect(p, p).toMatch(/gb_[a-z_]+/);
   });
 });
+
+describe('the director runs in the recon chat and has a UI (owner 2026-12-27)', () => {
+  it('a bare target or /recon <target> in the recon chat goes to the director, not the agent', () => {
+    expect(main).toMatch(/private fun reconTargetIn\(/);
+    expect(main).toMatch(/private fun runDirectorInChat\(/);
+    expect(main).toMatch(/runDirectorInChat\(tgt\); return/);
+    const dir = main.slice(main.indexOf('private fun runDirectorInChat'), main.indexOf('private fun runDirectorInChat') + 1200);
+    expect(dir).toMatch(/\/v1\/recon\/full/);
+    expect(dir).not.toMatch(/assistant\/chats|buildBrain|LocalLlm|OllamaClient/);   // no agent, no model
+  });
+  it('the shared Security category has a Recon training section wired on every surface', () => {
+    const shared = mobile('shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'SettingsShared.kt');
+    expect(shared).toMatch(/private fun ReconTrainingSection\(/);
+    expect(shared).toMatch(/onLoadReconTraining/);
+    const main2 = main;
+    const desk = mobile('desktop', 'src', 'main', 'kotlin', 'engineer', 'myapp', 'gb', 'desktop', 'DesktopScreens.kt');
+    const web = mobile('shared', 'src', 'wasmJsMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'WebRepo.kt');
+    for (const [name, src] of [['phone', main2], ['desktop', desk], ['web', web]]) {
+      for (const p of ['/v1/recon/dataset', '/v1/recon/collect', '/v1/recon/train', '/v1/recon/full']) expect(src, `${name} ${p}`).toContain(p);
+    }
+  });
+});

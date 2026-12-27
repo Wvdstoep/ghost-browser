@@ -483,6 +483,17 @@ class WebRepo(private val scope: CoroutineScope, val st: WebState) {
         sec.error.value = ""; sec.loaded.value = true
     }
     fun revokeDevice(sec: SecurityUi, id: String) = scope.launch { api("DELETE", "/v1/device/tokens/" + encodeUri(id)); loadSecurity(sec) }
+    fun loadReconTraining(sec: SecurityUi) = scope.launch {
+        val d = jparse(api("GET", "/v1/recon/dataset")); if (d == null || d.hasError()) { sec.reconEpisodes.value = 0; sec.reconModelLine.value = "could not read"; return@launch }
+        val ds = d.obj("dataset"); val mo = d.obj("model"); val col = d.obj("collect")
+        sec.reconEpisodes.value = ds.int("episodes"); sec.reconRuns.value = ds.int("runs"); sec.reconTargets.value = ds.int("distinctTargets")
+        sec.reconCoverage.value = ds.str("moduleCoverage"); sec.reconReadiness.value = (ds?.get("readiness") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toFloatOrNull() ?: 0f; sec.reconReady.value = ds.bool("ready")
+        sec.reconModelLine.value = if (mo.str("trainedAt").isNotBlank()) "trained " + mo.str("trainedAt").take(16).replace('T', ' ') + " · " + mo.int("modulesTrained") + "/" + mo.int("modulesTotal") + " modules" else "not trained yet"
+        sec.reconCollectRunning.value = col.bool("running")
+    }
+    fun reconCollect(sec: SecurityUi) = scope.launch { sec.reconBusy.value = "starting the sandbox…"; sec.reconCollectRunning.value = true; api("POST", "/v1/recon/collect", "{}"); sec.reconBusy.value = "sandbox running — a few minutes"; delay(4000); loadReconTraining(sec) }
+    fun reconTrain(sec: SecurityUi) = scope.launch { sec.reconBusy.value = "training…"; val r = jparse(api("POST", "/v1/recon/train", "{}")); sec.reconBusy.value = if (r.bool("trained")) "model trained" else "train: " + r.str("error"); loadReconTraining(sec) }
+    fun reconScan(sec: SecurityUi, target: String) = scope.launch { sec.reconBusy.value = "scanning " + target + " (no agent)…"; val r = jparse(api("POST", "/v1/recon/full", "{\"target\":" + jsonStr(target) + "}")); sec.reconBusy.value = if (r == null || r.hasError()) "scan: " + (r.str("error")) else "scanned " + target + ": " + r.int("ranModules") + " modules, " + r.int("findings") + " findings, " + r.int("chains") + " chains"; loadReconTraining(sec) }
 
     // ── Assistant (thin client; the agent lives on the cluster) ───────────────────────────────────
     private var chatId = ""

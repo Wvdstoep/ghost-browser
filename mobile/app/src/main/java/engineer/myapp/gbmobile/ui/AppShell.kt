@@ -916,6 +916,7 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
             onOpenWakeClaude = sa.onOpenWakeClaude,
             onLoadSecurity = sa.onLoadSecurity, onRevokeDevice = sa.onRevokeDevice,
             onOpenAuditPage = sa.onOpenAuditPage, onOpenScopePage = sa.onOpenScopePage,
+            onLoadReconTraining = sa.onLoadReconTraining, onReconCollect = sa.onReconCollect, onReconTrain = sa.onReconTrain, onReconScan = sa.onReconScan,
         )
     }
     engineer.myapp.gb.shared.SettingsScreenShared(st, shell.aiModel, handlers, onClose = onClose,
