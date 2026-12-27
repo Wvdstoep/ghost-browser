@@ -147,3 +147,38 @@ describe('the App Map sheet follows a run', () => {
     for (const id of new Set(Object.values(VECTOR_OF))) expect(screen, id).toContain(`id = "${id}"`);
   });
 });
+
+describe('the director hands each module the argument shape it expects', () => {
+  it('subdomain-takeover gets { domain, subdomains } and path-traversal gets { endpoint } (the two that crashed, 2026-12-27)', async () => {
+    const seen = {};
+    const recon = { ingestAuditData: () => {},
+      auditSemanticSurface: async () => ({ endpoints: ['/download/report.pdf', '/about'], findings: [] }),
+      auditSubdomainTakeover: async (a) => { seen.sub = a; return { findings: [] }; },
+      auditPathTraversal: async (a) => { seen.trav = a; return { findings: [] }; },
+    };
+    await director.run('https://shop.example', { recon, pageFor: async () => ({}) });
+    expect(seen.sub).toEqual({ domain: 'shop.example', subdomains: [] });
+    expect(typeof seen.trav).toBe('object');
+    expect(seen.trav.endpoint).toBe('https://shop.example/download/report.pdf');   // picked the file-like endpoint, made absolute
+  });
+  it('without a discovered file endpoint, path-traversal falls back to the origin', async () => {
+    let got = null;
+    await director.run('https://shop.example', { recon: { ingestAuditData: () => {}, auditPathTraversal: async (a) => { got = a; return { findings: [] }; } } });
+    expect(got).toEqual({ endpoint: 'https://shop.example' });
+  });
+  it('fileLikeEndpoint picks a download/export/extension URL and ignores a plain route', () => {
+    expect(director.fileLikeEndpoint(['/about', '/api/me/export', '/x'])).toBe('/api/me/export');
+    expect(director.fileLikeEndpoint([{ url: '/a/report.csv' }])).toBe('/a/report.csv');
+    expect(director.fileLikeEndpoint(['/dashboard', '/login'])).toBe(null);
+  });
+  it('shuffle keeps the stage order but can reorder the independent modules within a stage', () => {
+    const base = director.plan('https://shop.example', { havePage: true });
+    const stageOf = (p) => p.steps.map((s) => s.stage);
+    const rev = director.plan('https://shop.example', { havePage: true, shuffle: true, rng: () => 0 });
+    expect(stageOf(rev)).toEqual(stageOf(base));                       // stages never cross
+    expect(new Set(rev.steps.map((s) => s.module))).toEqual(new Set(base.steps.map((s) => s.module)));   // same modules
+    const order = (p, st) => p.steps.filter((s) => s.stage === st).map((s) => s.module).join(',');
+    expect(order(rev, 'application')).not.toBe(order(base, 'application'));   // a large stage really did reorder
+  });
+});
+

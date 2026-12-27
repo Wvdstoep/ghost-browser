@@ -90,13 +90,20 @@ const AUTHED = [
 /**
  * The ordered schedule for a target. havePage=false drops the page stages. → { origin, host, steps:[{stage,module,needs,source,arg}], skipped:[{module,why}], authed:[...] }
  */
-function plan(target, { havePage = false } = {}) {
+function plan(target, { havePage = false, shuffle = false, rng = Math.random } = {}) {
   let origin = '', host = '';
   try { const u = new URL(/^[a-z]+:\/\//i.test(String(target)) ? String(target) : 'https://' + String(target)); origin = u.origin; host = u.hostname; } catch { return { error: 'not a URL or IP host' }; }
   const steps = [], skipped = [];
-  for (const s of STAGES) for (const step of s.steps) {
-    if (step.needs === 'page' && !havePage) { skipped.push({ module: step.module, why: 'needs a browser page' }); continue; }
-    steps.push({ stage: s.stage, ...step });
+  for (const s of STAGES) {
+    const inStage = [];
+    for (const step of s.steps) {
+      if (step.needs === 'page' && !havePage) { skipped.push({ module: step.module, why: 'needs a browser page' }); continue; }
+      inStage.push({ stage: s.stage, ...step });
+    }
+    // The stages keep their dependency order (a later stage uses what an earlier one found); only the modules WITHIN a
+    // stage are independent, so shuffling them is safe and gives the policy model varied ran-states to learn from.
+    if (shuffle) for (let i = inStage.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [inStage[i], inStage[j]] = [inStage[j], inStage[i]]; }
+    for (const step of inStage) steps.push(step);
   }
   return { origin, host, steps, skipped, authed: AUTHED.map((a) => ({ ...a, needs: 'a test account' })) };
 }
@@ -111,8 +118,14 @@ function recordEpisode(ep) {
  * progress. Builds each step's argument from the target and what earlier steps found, ingests every result into the
  * target workspace, records an episode, then correlates and reports. No LLM anywhere.
  */
-async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null } = {}) {
-  const p = plan(target, { havePage: !!pageFor });
+// a discovered endpoint that looks like it serves a file (for the path-traversal probe); else null.
+function fileLikeEndpoint(endpoints = []) {
+  return (endpoints || []).map((e) => (typeof e === 'string' ? e : e && (e.url || e.endpoint || e.path))).filter(Boolean)
+    .find((u) => /\b(download|file|attachment|export|docs?)\b|\.(pdf|csv|zip|xlsx?|docx?|json|xml|png|jpe?g)(\?|$)/i.test(u)) || null;
+}
+
+async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl = null, maxMs = 15 * 60 * 1000, recordAs = null, shuffle = false, rng = Math.random } = {}) {
+  const p = plan(target, { havePage: !!pageFor, shuffle, rng });
   if (p.error) return p;
   const started = Date.now();
   const runId = 'rr-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 7);
@@ -123,8 +136,8 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
     switch (step.arg) {
       case 'origin': return p.origin;
       case 'host': return p.host;
-      case 'endpoint': return p.origin;
-      case 'subdomains': return ctx.subdomains.length ? { domain: p.host, subdomains: ctx.subdomains } : p.host;
+      case 'endpoint': { const f = fileLikeEndpoint(ctx.endpoints); return { endpoint: f ? new URL(f, p.origin).href : p.origin }; }   // auditPathTraversal wants { endpoint } (absolute)
+      case 'subdomains': return { domain: p.host, subdomains: ctx.subdomains };   // auditSubdomainTakeover wants (host, { subdomains })
       case 'endpoints': return { target: p.origin, endpoints: ctx.endpoints };
       case 'endpointsOrOrigin': return ctx.endpoints.length ? { target: p.origin, endpoints: ctx.endpoints } : p.origin;
       default: return p.origin;
@@ -168,4 +181,4 @@ async function run(target, { recon, pageFor = null, onStep = () => {}, fetchImpl
 }
 function tally(findings) { const t = {}; for (const f of findings) { const s = String(f.severity || 'INFO').toUpperCase(); t[s] = (t[s] || 0) + 1; } return t; }
 
-module.exports = { plan, run, STAGES, AUTHED, episodesFile };
+module.exports = { plan, run, STAGES, AUTHED, episodesFile, fileLikeEndpoint };

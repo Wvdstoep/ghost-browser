@@ -59,7 +59,9 @@ const CLOUD_TAKEOVER_SIGNATURES = [
 ];
 
 async function auditSubdomainTakeover(targetUrl, options = {}) {
-  let base = (targetUrl || '').trim();
+  // the director passes one object { domain, subdomains }; a direct caller passes (url, { subdomains }).
+  if (targetUrl && typeof targetUrl === 'object') { options = targetUrl; targetUrl = targetUrl.domain || targetUrl.host || targetUrl.target || targetUrl.targetUrl || ''; }
+  let base = String(targetUrl || '').trim();
   if (!base.startsWith('http://') && !base.startsWith('https://')) base = 'https://' + base;
   let u = null;
   try { u = new URL(base); } catch (_) { return { error: 'Invalid URL: ' + targetUrl }; }
