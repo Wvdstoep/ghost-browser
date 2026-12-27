@@ -48,4 +48,23 @@ class AppMapRegressionTest {
         assertEquals(source, decoded)
         assertEquals(-1, decodeManagedApps("old|||Legacy|||https://legacy.example").single().sourceEvidenceId)
     }
+
+    @Test
+    fun aRunWithoutAnAgentFillsTheSheetFromTheServer() {
+        val sheet = "G\t85\tB\nV\thttp_headers\tUNSAFE\t1 found: Missing header\t2026-12-27 17:00 UTC\tLOW: Missing header\n" +
+            "V\tpolyglot_ssti\tSAFE\tRan, nothing found\t2026-12-27 17:00 UTC\nV\tnot_a_vector\tSAFE\tx\ty\n" +
+            "S\tmail.example.org\nP\tPort 25/TCP smtp\nR\t/login\nE\t/api/x\tGET\t401\tPROTECTED\t\nF\tMissing header\tLOW\nH\tFull recon\t32 checks"
+        val map = mergeServerAppMap(parseAppMapFromChat("https://example.org", emptyList()), sheet)
+        assertEquals(85, map.postureScore); assertEquals("B", map.exploitabilityGrade)
+        assertEquals(2, map.completedVectorsCount); assertEquals(1, map.unsafeVectorsCount); assertEquals(1, map.safeVectorsCount)
+        assertEquals(listOf("mail.example.org"), map.subdomains); assertEquals(listOf("Port 25/TCP smtp"), map.ports)
+        assertEquals(listOf("/login"), map.routes); assertEquals(401, map.probedEndpoints.single().status)
+        assertEquals("Missing header", map.findings.single().first); assertEquals(1, map.historyRuns.size)
+    }
+
+    @Test
+    fun withoutAServerAnswerTheSheetClaimsNothing() {
+        val base = parseAppMapFromChat("https://example.org", emptyList())
+        assertEquals(base, mergeServerAppMap(base, null)); assertEquals(base, mergeServerAppMap(base, ""))
+    }
 }

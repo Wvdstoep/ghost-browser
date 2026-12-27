@@ -2262,11 +2262,11 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     /** Blocking cluster API call for the agent loop (must run OFF the UI thread). */
-    private fun apiAwait(method: String, path: String, body: String?): String {
+    private fun apiAwait(method: String, path: String, body: String?, seconds: Long = 45): String {
         val id = "r${++agentReqSeq}_${System.nanoTime()}"
         val latch = CountDownLatch(1); agentApiWaiters[id] = latch
         runOnUiThread { apiCall(method, path, body, "agentapi:$id") }
-        latch.await(45, TimeUnit.SECONDS); agentApiWaiters.remove(id)
+        latch.await(seconds, TimeUnit.SECONDS); agentApiWaiters.remove(id)
         return agentApiResults.remove(id) ?: "{\"error\":\"timeout\"}"
     }
 
@@ -2439,6 +2439,13 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             engineer.myapp.gb.shared.AssistantHooks.saveAppMapJson = { domain, data ->
                 spMaps.edit().putString("map_" + domain, data).apply()
             }
+            engineer.myapp.gb.shared.AssistantHooks.loadAppMap = { target, done ->
+                // its own thread: agentExec is busy for as long as a recon runs
+                if (vm.clusterUrl.trim().isNotEmpty()) Thread {
+                    val sheet = try { JSONObject(apiAwait("GET", "/v1/recon/app-map?target=" + java.net.URLEncoder.encode(target, "UTF-8"), null)).optString("sheet").ifBlank { null } } catch (e: Exception) { null }
+                    runOnUiThread { done(sheet) }
+                }.start()
+            }
             engineer.myapp.gb.shared.AssistantHooks.getSelectedTargetUrl = {
                 spMaps.getString("active_target_url", null)
             }
@@ -2550,18 +2557,19 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             Regex("recon|reconnaissance|attack surface|spidering|audit", RegexOption.IGNORE_CASE).containsMatchIn(t)
         return if (looksLikeRecon) url else null
     }
-    private fun runDirectorInChat(target: String) {
+    private fun runDirectorInChat(target: String, asked: String = target) {
         val now = System.currentTimeMillis()
         ASSIST.chat.value = (ASSIST.chat.value ?: engineer.myapp.gb.shared.AssistantChatView("recon-" + now, "Recon " + target, emptyList(), null, "recon"))
-            .let { c -> c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("user", target, now),
+            .let { c -> c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("user", asked, now),
                 live = engineer.myapp.gb.shared.AssistantLive("recon-" + now, "running the whole recon on " + target + " — no agent", 1, emptyList(),
                     listOf(engineer.myapp.gb.shared.AssistantStep("recon", "Director", "", "perimeter → network → surface → application → client-side → chains")), now)) }
         shellUi.agentBusy.value = true
         agentExec.execute {
             try {
-                val r = JSONObject(apiAwait("POST", "/v1/recon/full", JSONObject().put("target", target).toString()))
+                val r = JSONObject(apiAwait("POST", "/v1/recon/full", JSONObject().put("target", target).put("prompt", asked).toString(), 16 * 60L))   // the server allows a recon 15 minutes
                 val reply: String; val status: String
                 if (r.has("error")) { reply = "Could not scan " + target + ": " + r.optString("error"); status = "error" }
+                else if (r.optString("chat").isNotBlank()) { reply = r.optString("chat"); status = "done" }   // the whole answer, written by the server (report.js toChat)
                 else {
                     val chains = r.optJSONObject("report")?.optJSONArray("chains")
                     val sb = StringBuilder("### Whole recon on " + target + " (no agent)\n")
@@ -2578,7 +2586,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun assistantSend(text: String) {
         if (text.isBlank()) return
         val currentAgent = shellUi.assistant.selectedAgent.value
-        if (currentAgent == "recon" && vm.clusterUrl.trim().isNotEmpty()) { val tgt = reconTargetIn(text); if (tgt != null) { runDirectorInChat(tgt); return } }
+        if (currentAgent == "recon" && vm.clusterUrl.trim().isNotEmpty()) { val tgt = reconTargetIn(text); if (tgt != null) { runDirectorInChat(tgt, text.trim()); return } }
         if (currentAgent == "recon" && vm.clusterUrl.trim().isEmpty()) {
             ASSIST.chat.value?.let { c -> ASSIST.chat.value = c.copy(turns = c.turns +
                 engineer.myapp.gb.shared.AssistantTurn("user", text, System.currentTimeMillis())) }

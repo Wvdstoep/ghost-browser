@@ -2061,7 +2061,7 @@ app.post('/v1/recon/full', authed, async (req, res) => {
     let sess = null; const guarded = recon;   // the server's recon object IS scope-guarded in the operator wiring; here use the guarded module directly
     const guardedRecon = require('./recon/scope').guardRecon(require('./recon'));
     const pageFor = async () => { if (!sess) sess = await pool.createSession({ owner: 'recon:full', maxConcurrent: 1 }); return pool.get(sess.sessionId).page; };
-    try { const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {} }); audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains } }); res.json(r); }
+    try { const r = await reconDir.run(target, { recon: guardedRecon, pageFor, onStep: () => {} }); audit(req, 'recon.full', { target, detail: { ran: r.ranModules, findings: r.findings, chains: r.chains } }); res.json({ ...r, chat: require('./recon/report').toChat(r, { prompt: String((req.body || {}).prompt || '').slice(0, 4000) }) }); }
     finally { if (sess) await pool.close(sess.sessionId, 'recon done').catch(() => {}); }
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2107,7 +2107,7 @@ app.get('/v1/recon/app-map', authed, (req, res) => {
     const target = req.query?.target;
     if (!target) return res.status(400).json({ error: 'Target URL or domain is required.' });
     const map = recon.getTargetWorkspace(target);
-    res.json({ appMap: map });
+    res.json({ appMap: map, sheet: require('./recon/appMapSheet').toSheet(map) });
   } catch (err) {
     fail(res, err);
   }

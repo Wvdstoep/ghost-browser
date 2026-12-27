@@ -146,6 +146,22 @@ function mergeFindings(ws, findings, source, now) {
   if (ws.allFindings.length > MAX_ALL) ws.allFindings = ws.allFindings.sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))).slice(0, MAX_ALL);
 }
 
+// The agent's tools and the director name the same check differently (gb_audit_http_headers / headers).
+const CHECK_ALIAS = { gb_recon: 'perimeter', http_headers: 'headers', tls_health: 'tls', openapi_fuzz: 'openapi', graphql_resilience: 'graphql', graphql_batch: 'graphql' };
+function checkName(source) { const s = String(source || ''); const n = s.replace(/^gb_audit_/, ''); return CHECK_ALIAS[s] || CHECK_ALIAS[n] || n; }
+
+/** A whole recon finished: kept per run (history is per check, and one recon has more checks than history keeps). */
+function recordRun(targetUrl, { at, modules = 0, failed = 0, durationMs = 0 } = {}) {
+  const ws = getTargetWorkspace(targetUrl); if (!ws) return null;
+  const found = (ws.allFindings || []).filter((e) => e.lastSeen >= at).map((e) => e.finding);
+  const counts = {}; for (const f of found) { const s = String(f.severity || 'INFO').toUpperCase(); counts[s] = (counts[s] || 0) + 1; }
+  const g = calculateGrade(found);
+  // after each check the scores were computed from that one check's findings: the run's are the true ones
+  ws.scores = { postureScore: g.postureScore, postureGrade: g.postureGrade, exploitabilityScore: g.exploitabilityScore, exploitabilityGrade: g.exploitabilityGrade, status: `Audited (${found.length} findings)` };
+  ws.runs = [{ at, modules, failed, durationMs, findings: found.length, counts, scores: ws.scores }, ...(ws.runs || [])].slice(0, 30);
+  return saveTargetWorkspace(ws);
+}
+
 function ingestAuditData(targetUrl, auditResult = {}, { source = 'unknown' } = {}) {
   const ws = getTargetWorkspace(targetUrl) || {
     targetUrl: targetUrl.startsWith('http') ? targetUrl : `https://${normalizeDomain(targetUrl)}`,
@@ -249,6 +265,7 @@ function ingestAuditData(targetUrl, auditResult = {}, { source = 'unknown' } = {
   if (Array.isArray(auditResult.findings)) {
     ws.findings = auditResult.findings;
     mergeFindings(ws, auditResult.findings, source, now);
+    ws.checks = { ...(ws.checks || {}), [checkName(source)]: { at: now, findings: auditResult.findings.length, ok: !auditResult.error } };
   }
 
   if (auditResult.scores) {
@@ -460,6 +477,8 @@ module.exports = {
   deleteTargetWorkspace,
   getDeployedClusterApps,
   ingestAuditData,
+  recordRun,
+  checkName,
   listTargetWorkspaces,
   normalizeDomain
 };

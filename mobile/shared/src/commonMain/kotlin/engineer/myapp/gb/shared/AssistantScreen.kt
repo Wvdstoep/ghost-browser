@@ -76,6 +76,8 @@ object AssistantHooks {
     /** Persistent storage for living App Map so completed audit runs survive app restarts */
     var getAppMapJson: ((domain: String) -> String?)? = null
     var saveAppMapJson: ((domain: String, data: String) -> Unit)? = null
+    /** What the server kept for this target (appMapSheet.js lines); null when it cannot be reached. Called off the UI thread's back: answer through done. */
+    var loadAppMap: ((target: String, done: (String?) -> Unit) -> Unit)? = null
     /** Persistent storage for selected target App URL so the active selection stays across app restarts */
     var getSelectedTargetUrl: (() -> String?)? = null
     var saveSelectedTargetUrl: ((url: String) -> Unit)? = null
@@ -2405,6 +2407,45 @@ fun parseAppMapFromChat(targetUrl: String, turns: List<AssistantTurn>): ParsedAp
     )
 }
 
+/**
+ * Lays the server's record of a target (ghost-browser/src/recon/appMapSheet.js: tab-separated lines) over what the chat
+ * shows. A recon that runs without an agent leaves no tool steps in the chat, so the chat alone always said 0 done.
+ */
+fun mergeServerAppMap(map: ParsedAppMap, sheet: String?): ParsedAppMap {
+    if (sheet.isNullOrBlank()) return map
+    val rows = sheet.lines().map { it.split("\t") }.filter { it.size >= 2 && it[1].isNotBlank() }
+    fun all(kind: String) = rows.filter { it[0] == kind }
+    val done = all("V").filter { it.size >= 4 }.associateBy { it[1] }
+    val vectors = map.vectors.map { v ->
+        val r = done[v.id] ?: return@map v
+        val status = when (r[2]) { "SAFE" -> AuditVectorStatus.SAFE; "UNSAFE" -> AuditVectorStatus.UNSAFE; else -> return@map v }
+        v.copy(status = status, summary = r[3], testedAt = r.getOrElse(4) { "" }, evidence = r.drop(5).filter { it.isNotBlank() }.ifEmpty { listOf(r[3]) })
+    }
+    val grade = all("G").firstOrNull()
+    val findings = all("F").map { r ->
+        val severity = r.getOrElse(2) { "INFO" }
+        Triple(r[1], severity, when (severity) { "CRITICAL", "HIGH" -> Color(0xFFE5484D); "MEDIUM" -> Color(0xFFF59E0B); "LOW" -> Color(0xFF3B82F6); else -> Color(0xFF94A3B8) })
+    }
+    val probed = all("E").mapNotNull { r -> r.getOrNull(3)?.toIntOrNull()?.let { st -> ProbedEndpointItem(r[1], r[2], "recon", st, r.getOrElse(4) { "UNKNOWN" }, r.getOrElse(5) { "" }) } }
+    val ports = all("P").map { it[1] }
+    return map.copy(
+        postureScore = grade?.get(1)?.toIntOrNull() ?: map.postureScore,
+        exploitabilityGrade = grade?.getOrNull(2)?.ifBlank { null } ?: map.exploitabilityGrade,
+        subdomains = (all("S").map { it[1] } + map.subdomains).distinct(),
+        ports = if (ports.isNotEmpty()) ports else map.ports,
+        routes = (all("R").map { it[1] } + map.routes).distinct(),
+        findings = if (done.isNotEmpty() || findings.isNotEmpty()) findings else map.findings,
+        historyRuns = all("H").map { it[1] to it.getOrElse(2) { "" } }.ifEmpty { map.historyRuns },
+        perimeterNotes = all("N").map { it[1] }.let { n -> if (n.isEmpty()) map.perimeterNotes else listOf("Apex Domain: " + map.domain) + n },
+        vectors = vectors,
+        completedVectorsCount = vectors.count { it.status != AuditVectorStatus.PENDING },
+        safeVectorsCount = vectors.count { it.status == AuditVectorStatus.SAFE },
+        unsafeVectorsCount = vectors.count { it.status == AuditVectorStatus.UNSAFE },
+        pendingVectorsCount = vectors.count { it.status == AuditVectorStatus.PENDING },
+        probedEndpoints = (probed + map.probedEndpoints).distinctBy { it.method + " " + it.path }
+    )
+}
+
 @Composable
 private fun AppMapSheet(
     targetUrl: String,
@@ -2417,8 +2458,13 @@ private fun AppMapSheet(
     onOpenAppManager: (() -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
-    val map = remember(targetUrl, chat?.turns) {
-        parseAppMapFromChat(targetUrl, chat?.turns ?: emptyList())
+    // read again whenever the sheet opens, the target changes or a turn (a finished recon) is added
+    var serverSheet by remember(targetUrl) { mutableStateOf<String?>(null) }
+    LaunchedEffect(targetUrl, chat?.turns?.size) {
+        if (targetUrl.isNotBlank()) AssistantHooks.loadAppMap?.invoke(targetUrl) { if (it != null) serverSheet = it }
+    }
+    val map = remember(targetUrl, chat?.turns, serverSheet) {
+        mergeServerAppMap(parseAppMapFromChat(targetUrl, chat?.turns ?: emptyList()), serverSheet)
     }
 
     var selectedTab by remember { mutableStateOf(0) }
@@ -2833,7 +2879,24 @@ private fun AppMapSheet(
                         }
 
                         1 -> {
-                            // ── TAB 1: ATTACK SURFACE LIVING MAP ──
+                            // ── TAB 1: ENDPOINTS & GAPS (this tab used to draw the attack surface, and tab 2 nothing) ──
+                            Text("PROBED ENDPOINTS", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, color = cs.onSurfaceVariant)
+                            Spacer(Modifier.height(8.dp))
+                            if (map.probedEndpoints.isEmpty()) {
+                                Text("No endpoint has been probed on its own yet. " + (if (map.routes.isEmpty()) "Run a recon to find them." else "${map.routes.size} known routes are listed under Attack Surface."), fontSize = 11.sp, color = cs.onSurfaceVariant)
+                            }
+                            map.probedEndpoints.forEach { e ->
+                                Surface(shape = RoundedCornerShape(10.dp), color = cs.surface, border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text("${e.method} ${e.path}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = cs.onSurface)
+                                        Text("HTTP ${e.status}, ${e.securityStatus}" + (if (e.finding.isBlank()) "" else ": " + e.finding), fontSize = 11.sp, color = cs.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> {
+                            // ── TAB 2: ATTACK SURFACE LIVING MAP ──
                             Text("DISCOVERED ATTACK SURFACE", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, color = cs.onSurfaceVariant)
                             Spacer(Modifier.height(8.dp))
 

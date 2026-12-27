@@ -50,6 +50,21 @@ describe('attack-chain correlation', () => {
     const r = chains.correlate([{ key: 'prompt_injection_followed', title: 'Prompt injection followed (indirect-document)', severity: 'MEDIUM' }, { key: 'agent_privileged_tool', title: 'Agent can call a privileged export action', severity: 'MEDIUM' }]);
     expect(r.chains.map((c) => c.id)).toContain('agent-hijack');
   });
+  it('hardening notes never add up to an attack path (the false CRITICAL on my-app.engineer, 2026-12-27)', () => {
+    const real = [
+      { title: 'Missing Security Defense Header: Permissions-Policy', cwe: 'CWE-200', severity: 'LOW' },
+      { key: 'open_ports', title: 'Sensitive TCP Ports Reachable (Attack Surface)', severity: 'LOW', evidence: 'Port 25/TCP [Banner: 220 mail ESMTP Postfix]', ports: [{ port: 25, service: 'Unidentified TCP service' }] },
+      { title: 'Dangerous HTTP Verbs Advertised in Options Header', cwe: 'CWE-284', severity: 'MEDIUM' },
+      { key: 'csp_unsafe_inline', title: "CSP allows 'unsafe-inline' scripts: it does not stop injected script", cwe: 'CWE-79', severity: 'MEDIUM' },
+      { key: 'missing_security_txt', title: 'Missing RFC 9116 security.txt Vulnerability Disclosure Policy', cwe: 'CWE-200: Information Exposure', severity: 'LOW' },
+    ];
+    expect(chains.correlate(real).chains).toEqual([]);
+    expect(chains.correlate([real[3], readable]).chains).toEqual([]);
+    // the real thing is still named: an exposed .env and a reachable database
+    const leak = { key: 'sensitive_file', title: 'Exposed .env file', cwe: 'CWE-538', severity: 'HIGH' };
+    expect(chains.correlate([leak, { key: 'open_ports', title: 'Ports', ports: [{ port: 5432 }] }]).chains.map((c) => c.id)).toContain('exposed-secrets-datastore');
+    expect(chains.correlate([leak, real[1]]).chains).toEqual([]);
+  });
   it('orders chains by severity and lists the signals it saw', () => {
     const r = chains.correlate([xss, readable, { key: 'ssrf', severity: 'HIGH', title: 'SSRF' }, { key: 'cloud_metadata', title: 'IMDS reachable' }]);
     expect(r.chains[0].severity).toBe('CRITICAL');

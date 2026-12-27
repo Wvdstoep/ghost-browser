@@ -92,4 +92,96 @@ async function retest(targetUrl, { runTool } = {}) {
   return { target: before.domain || targetUrl, rescanned: sources, fixed, stillOpen, notRescanned };
 }
 
-module.exports = { buildReport, toMarkdown, retest };
+/*
+ * THE CHAT ANSWER of a whole recon (owner 2026-12-27: "this is all what happens now, nothing more" — ten findings were
+ * counted and none was shown). Written here once, so every surface shows the same: what the tapped prompt asked for
+ * first, then every finding of THIS run with its evidence and fix, what came back clean, and what did not run.
+ */
+// gb_ tool -> [module, plain name]. The names in the App Map prompts; recon-director.test.js checks them against the director.
+const CHECKS = {
+  gb_recon: ['auditTarget', 'Perimeter (DNS, TLS, ports, headers)'], gb_audit_subdomains: ['auditPassiveSubdomains', 'Subdomains'],
+  gb_audit_tls_health: ['auditTlsHealth', 'TLS and certificate'], gb_audit_service_banners: ['auditServiceBanners', 'Service versions'],
+  gb_audit_subdomain_takeover: ['auditSubdomainTakeover', 'Subdomain takeover'], gb_audit_http_headers: ['auditHttpHeaders', 'HTTP headers and methods'],
+  gb_audit_policy_quality: ['auditPolicyQuality', 'Security policy quality'], gb_audit_cookie_isolation: ['auditCookieIsolation', 'Cookie isolation'],
+  gb_audit_token_randomness: ['auditTokenRandomness', 'Token randomness'], gb_audit_oidc: ['auditOidcDiscovery', 'OpenID configuration'],
+  gb_audit_oauth_pkce: ['auditOAuthPkceAndState', 'OAuth state and PKCE'], gb_audit_webauthn: ['auditWebauthn', 'Passkeys'],
+  gb_audit_semantic_surface: ['auditSemanticSurface', 'Routes and endpoints'], gb_audit_sensitive_paths: ['auditSensitivePaths', 'Sensitive files'],
+  gb_audit_openapi_fuzz: ['auditOpenApiContractFuzzing', 'OpenAPI contract'], gb_audit_canary_reflection: ['auditCanaryReflections', 'Input reflection'],
+  gb_audit_http_smuggling: ['auditHttpRequestSmuggling', 'HTTP request smuggling'], gb_audit_sqli_timing: ['auditSqliTimingDifferential', 'SQL injection'],
+  gb_audit_polyglot_ssti: ['auditPolyglotSsti', 'Template injection'], gb_audit_auth_matrix: ['auditAuthMatrix', 'Access control'],
+  gb_audit_api_versions: ['auditApiVersions', 'Old API versions'], gb_audit_graphql_resilience: ['auditGraphqlResilience', 'GraphQL limits'],
+  gb_audit_web_cache: ['auditWebCacheDeception', 'Web cache deception'], gb_audit_mass_assignment: ['auditMassAssignment', 'Mass assignment'],
+  gb_audit_path_traversal: ['auditPathTraversal', 'Path traversal'], gb_audit_cloud_metadata: ['auditCloudMetadataBoundaries', 'Cloud metadata access'],
+  gb_audit_cswsh: ['auditCrossSiteWebSocketHijacking', 'WebSocket hijacking'], gb_audit_business_logic: ['auditBusinessLogic', 'Business logic'],
+  gb_audit_dom_sinks: ['auditDomSinks', 'DOM sinks'], gb_audit_postmessage: ['auditPostMessages', 'Window messages'],
+  gb_audit_browser_behavior: ['auditBrowserBehavior', 'In-browser behaviour'], gb_audit_known_libs: ['auditKnownVulnLibs', 'Known vulnerable libraries'],
+  gb_audit_storage: ['auditStorageHygiene', 'Browser storage'], gb_audit_vibe_security: ['auditVibeSecurity', 'Secrets in client code'],
+  gb_audit_sse: ['auditSseStreams', 'Event streams'],
+};
+const nameOf = (module) => { const c = Object.values(CHECKS).find((x) => x[0] === module); return c ? c[1] : module; };
+// Evidence comes from the scanned site: one line, no markup of its own, a sane length.
+const plain = (v, max = 320) => { const s = String(v == null ? '' : v).replace(/\s+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').replace(/[*`|]/g, '').trim(); return s.length > max ? s.slice(0, max - 1) + '…' : s; };
+const evidenceOf = (f) => plain(typeof f.evidence === 'string' ? f.evidence : f.evidence ? JSON.stringify(f.evidence)
+  : f.detail && typeof f.detail === 'object' ? Object.entries(f.detail).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(' ') : typeof v === 'object' ? JSON.stringify(v) : v}`).join('; ') : f.detail);
+const fixOf = (f) => { const r = f.remediation || f.fix; return plain(typeof r === 'string' ? r : r && typeof r === 'object' ? r.secondaryDefense || r.summary || '' : ''); };
+
+/** The chat answer for a director run. `prompt` is what the person tapped or typed. → Markdown */
+function toChat(r, { prompt = '' } = {}) {
+  if (!r || r.error) return `Could not scan: ${plain((r && r.error) || 'no result')}`;
+  const rep = r.report || {};
+  const all = Array.isArray(rep.findings) ? rep.findings : [];
+  // the report keeps every finding ever seen on the target; the answer is about this run
+  const now = r.startedAt ? all.filter((f) => !f.lastSeen || f.lastSeen >= r.startedAt) : all;
+  const older = all.length - now.length;
+  const of = (s) => now.filter((f) => String(f.severity || 'INFO').toUpperCase() === s);
+  const ran = r.ran || [], failed = r.failed || [], skipped = r.skipped || [];
+  const L = [`### Recon on ${plain(r.target)}`];
+  L.push(`**${SEV_ORDER.map((s) => `${of(s).length} ${s.toLowerCase()}`).join(' · ')}**`);
+  L.push(`${ran.length} checks ran in ${Math.max(1, Math.round((r.durationMs || 0) / 1000))} seconds, without an AI model.`);
+
+  const tools = [...new Set(String(prompt).match(/gb_[a-z_]+[a-z]/g) || [])];
+  if (tools.length) {
+    L.push('', '### What you asked for');
+    for (const t of tools) {
+      const c = CHECKS[t];
+      if (!c) { L.push(`- **${t.replace(/^gb_(audit_|pipeline_)?/, '').replace(/_/g, ' ')}**: not part of the automatic recon, so it was not run`); continue; }
+      const hit = ran.find((x) => x.module === c[0]);
+      const miss = failed.find((x) => x.module === c[0]) || skipped.find((x) => x.module === c[0]);
+      const titles = hit ? now.filter((f) => f.source === hit.source).map((f) => plain(f.title || f.key, 120)) : [];
+      L.push(`- **${c[1]}**: ${hit ? (titles.length ? titles.join('; ') : hit.findings ? `${hit.findings} finding(s)` : 'ran, nothing found') : 'did not run' + (miss ? ` (${plain(miss.why, 120)})` : '')}`);
+    }
+  }
+  const chains = rep.chains || [];
+  if (chains.length) {
+    L.push('', '### Possible attack paths (not proven)');
+    for (const c of chains) {
+      L.push(`**${c.severity}: ${plain(c.title)}**`, '', plain(c.why), '');
+      L.push(`- Based on: ${(c.rests || []).map((x) => plain(x.title, 120)).join('; ')}`);
+      if ((c.validate || []).length) L.push(`- To confirm: ${c.validate.map((x) => plain(x)).join('; ')}`);
+      if ((c.contain || []).length) L.push(`- First step: ${plain(c.contain[0])}`);
+      L.push('');
+    }
+  }
+  for (const s of SEV_ORDER) {
+    const list = of(s); if (!list.length) continue;
+    L.push('', `### ${s[0]}${s.slice(1).toLowerCase()} (${list.length})`);
+    for (const f of list) {
+      L.push('', `**${plain(f.title || f.key, 160)}**`, '');
+      const ev = evidenceOf(f), why = plain(f.impact), fix = fixOf(f);
+      if (ev) L.push(`- Found: ${ev}`);
+      if (why) L.push(`- Why it matters: ${why}`);
+      if (fix) L.push(`- Fix: ${fix}`);
+      if (!ev && !why && !fix) L.push(`- Source: ${nameOf((ran.find((x) => x.source === f.source) || {}).module || f.source)}`);
+    }
+  }
+  if (!now.length) L.push('', 'These checks found nothing. That does not prove there is nothing.');
+  const clean = ran.filter((x) => !x.findings).map((x) => nameOf(x.module));
+  if (clean.length) L.push('', `### Checked, nothing found (${clean.length})`, clean.join(', ') + '.');
+  const not = [...failed, ...skipped];
+  if (not.length) { L.push('', `### Did not run (${not.length})`); for (const x of not) L.push(`- ${nameOf(x.module)}: ${plain(x.why, 140)}`); }
+  if ((r.authedAvailable || []).length) L.push('', '### Needs a test account', r.authedAvailable.map((a) => plain(a.note || a.module)).join(', ') + '.');
+  if (older > 0) L.push('', `${older} earlier finding(s) on this target did not come back in this run.`);
+  return L.join('\n') + '\n';
+}
+
+module.exports = { buildReport, toMarkdown, toChat, CHECKS, retest };

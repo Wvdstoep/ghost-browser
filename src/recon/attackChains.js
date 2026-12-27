@@ -12,9 +12,21 @@
  * their key, their CWE or their title, because the modules do not share one vocabulary.
  */
 
+/*
+ * A signal says a weakness was FOUND, so a hardening note must not raise it (2026-12-27: my-app.engineer got a CRITICAL
+ * "leaked credentials and a reachable datastore" from a missing Permissions-Policy header, CWE-200, and an open mail port).
+ */
+const DATASTORE_PORTS = new Set([1433, 1521, 3306, 5432, 5984, 6379, 7000, 7001, 8086, 9042, 9200, 9300, 11211, 27017, 27018, 27019]);
+const DATASTORE_NAMES = /redis|mysql|mariadb|postgres|mongo|elastic|memcache|mssql|cassandra|couchdb|influx/i;
+const isCspNote = (f) => /^csp/i.test(String(f.key || '')) || /content.security.policy|\bcsp\b/i.test(String(f.title || ''));
+const isHeaderNote = (f) => /security (defense )?header|allow-credentials|security\.txt|^missing /i.test(String(f.title || ''));
+const isDatastore = (f) => String(f.key || '') !== 'open_ports'
+  || (Array.isArray(f.ports) && f.ports.some((p) => DATASTORE_PORTS.has(Number(p && p.port)) || DATASTORE_NAMES.test(String((p && p.service) || ''))))
+  || (!Array.isArray(f.ports) && DATASTORE_NAMES.test(String(f.evidence || '')));
+
 /* signal -> how a finding is recognised. Any one of key / cwe / title matching is enough. */
 const SIGNALS = {
-  xss:                 { keys: ['xss', 'reflected_xss', 'stored_xss', 'canary_reflection', 'dom_xss', 'upload_stored_html'], cwe: ['CWE-79', 'CWE-80'], title: /cross.?site scripting|\bxss\b|reflected unencoded|dom (sink|taint)/i },
+  xss:                 { keys: ['xss', 'reflected_xss', 'stored_xss', 'canary_reflection', 'dom_xss', 'upload_stored_html'], cwe: ['CWE-79', 'CWE-80'], title: /cross.?site scripting|\bxss\b|reflected unencoded|dom (sink|taint)/i, when: (f) => !isCspNote(f) },
   cookie_js_readable:  { keys: ['cookie_security', 'cookie_no_httponly'], cwe: ['CWE-1004'], title: /httponly/i, when: (f) => f.httpOnly !== true },
   cookie_parent_domain:{ keys: ['cookie_parent_domain'], cwe: [], title: /cookie (shared|scoped) (with|to) (every|all) subdomain|domain attribute broader/i },
   cookie_samesite_none:{ keys: ['cookie_samesite_none', 'csrf'], cwe: ['CWE-352', 'CWE-1275'], title: /samesite=none|\bcsrf\b|cross.?site request forgery/i },
@@ -24,15 +36,15 @@ const SIGNALS = {
   open_redirect:       { keys: ['open_redirect'], cwe: ['CWE-601'], title: /open redirect/i },
   oauth_weak_redirect: { keys: ['oauth_redirect', 'oauth_pkce', 'oidc_implicit_flow', 'oidc_plain_pkce'], cwe: [], title: /redirect.?uri|pkce|implicit (flow|grant)/i },
   cors_credentials:    { keys: ['cors', 'cors_credentials', 'cors_reflect'], cwe: ['CWE-942', 'CWE-346'], title: /\bcors\b|access-control-allow-origin|origin reflect/i },
-  broken_access:       { keys: ['bola', 'idor', 'auth_matrix', 'unauth_mutation', 'dual_session'], cwe: ['CWE-639', 'CWE-284', 'CWE-285', 'CWE-862', 'CWE-863'], title: /\bbola\b|\bidor\b|access control|authori[sz]ation (bypass|missing)|cross.?tenant/i },
+  broken_access:       { keys: ['bola', 'idor', 'auth_matrix', 'unauth_mutation', 'dual_session'], cwe: ['CWE-639', 'CWE-284', 'CWE-285', 'CWE-862', 'CWE-863'], title: /\bbola\b|\bidor\b|access control|authori[sz]ation (bypass|missing)|cross.?tenant/i, when: (f) => !/http verbs|wildcard dns/i.test(String(f.title || '')) },
   ssrf:                { keys: ['ssrf', 'oast_ssrf'], cwe: ['CWE-918'], title: /\bssrf\b|server.?side request forgery|out.of.band callback/i },
   cloud_metadata:      { keys: ['cloud_metadata', 'imds'], cwe: [], title: /metadata (service|endpoint)|imds|169\.254\.169\.254/i },
   session_survives:    { keys: ['session_invalidation', 'session_survives_logout', 'session_survives_deletion'], cwe: ['CWE-613'], title: /session (not )?invalidat|survives? (logout|password)/i },
   token_long_lived:    { keys: ['jwt_no_exp', 'jwt_long_exp', 'refresh_no_rotation', 'refresh_token_reusable', 'cookie_long_lived_session'], cwe: [], title: /(no|missing|excessive|long) (exp|expiry|expiration)/i },
   jwt_forgeable:       { keys: ['jwt_none', 'jwt_key_confusion', 'jwt_alg'], cwe: ['CWE-347', 'CWE-327'], title: /alg(orithm)? ?(none|confusion)|hs256.*rsa|signature not verified/i },
   cache_deception:     { keys: ['web_cache', 'cache_deception', 'cache_poisoning'], cwe: ['CWE-524', 'CWE-525'], title: /cache (deception|poisoning)/i },
-  secret_exposed:      { keys: ['sensitive_file', 'secret_exposure', 'env_exposed'], cwe: ['CWE-200', 'CWE-312', 'CWE-538', 'CWE-798'], title: /\.env|secret|credential|api key|private key|exposed (config|backup)/i },
-  datastore_exposed:   { keys: ['open_ports'], cwe: [], title: /(redis|mysql|postgres|mongo|elastic|memcache)/i },
+  secret_exposed:      { keys: ['sensitive_file', 'secret_exposure', 'env_exposed'], cwe: ['CWE-312', 'CWE-538', 'CWE-798'], title: /\.env|secret|credential|api key|private key|exposed (config|backup)/i, when: (f) => !isHeaderNote(f) },
+  datastore_exposed:   { keys: ['open_ports'], cwe: [], title: /(redis|mysql|postgres|mongo|elastic|memcache)/i, when: isDatastore },
   sqli:                { keys: ['sqli', 'sqli_timing'], cwe: ['CWE-89'], title: /sql injection|\bsqli\b/i },
   token_reusable:      { keys: ['refresh_no_rotation', 'refresh_token_reusable', 'refresh_no_reuse_detection'], cwe: [], title: /refresh token (still works|keeps working)/i },
   enumeration:         { keys: ['account_enumeration'], cwe: ['CWE-204'], title: /account (exists|enumeration)|reveals whether an account/i },

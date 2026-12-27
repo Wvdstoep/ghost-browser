@@ -68,3 +68,82 @@ describe('the recon run', () => {
     expect(r.skipped).toEqual([]);   // a page was available, nothing page-skipped
   });
 });
+
+describe('the chat answer of a whole recon', () => {
+  const { toChat, CHECKS } = require('../src/recon/report');
+  const run = {
+    target: 'https://shop.example', startedAt: '2026-12-27T17:00:00.000Z', durationMs: 57000,
+    ran: [{ module: 'auditHttpHeaders', source: 'headers', findings: 1 }, { module: 'auditPolyglotSsti', source: 'polyglot_ssti', findings: 0 }],
+    failed: [{ module: 'auditTlsHealth', why: 'timed out' }], skipped: [], authedAvailable: [{ module: 'auditCsrf', note: 'CSRF on a no-op action' }],
+    report: { chains: [], findings: [
+      { title: 'Missing header', severity: 'MEDIUM', source: 'headers', evidence: 'x-frame-options\n**absent** [click](https://evil.example)', impact: 'It can be framed', remediation: 'Send the header', lastSeen: '2026-12-27T17:00:20.000Z' },
+      { title: 'Fixed long ago', severity: 'HIGH', source: 'headers', lastSeen: '2026-12-01T00:00:00.000Z' },
+    ] },
+  };
+  it('shows every finding of this run with evidence, impact and fix, what was clean, and what did not run', () => {
+    const t = toChat(run);
+    expect(t).toContain('0 critical · 0 high · 1 medium · 0 low · 0 info');
+    for (const s of ['**Missing header**', 'Why it matters: It can be framed', 'Fix: Send the header', 'Template injection', 'TLS and certificate: timed out', 'CSRF on a no-op action']) expect(t).toContain(s);
+    expect(t).not.toContain('Fixed long ago');
+    expect(t).toContain('1 earlier finding(s)');
+    expect(t).not.toContain('[click](');            // the scanned site cannot put its own links or markup in the answer
+  });
+  it('answers the check that was tapped first, and says so when it is not part of the recon', () => {
+    const t = toChat(run, { prompt: 'Audit https://shop.example using gb_audit_polyglot_ssti. Then gb_audit_http_headers, gb_audit_tls_health and gb_audit_prototype_gadgets.' });
+    const asked = t.slice(t.indexOf('What you asked for'), t.indexOf('### Medium'));
+    expect(asked).toContain('**Template injection**: ran, nothing found');
+    expect(asked).toContain('**HTTP headers and methods**: Missing header');
+    expect(asked).toContain('**TLS and certificate**: did not run (timed out)');
+    expect(asked).toContain('**prototype gadgets**: not part of the automatic recon');
+    expect(toChat(run)).not.toContain('What you asked for');
+  });
+  it('knows a plain name for every check the director runs, and survives an empty or failed run', () => {
+    const named = Object.values(CHECKS).map((c) => c[0]);
+    for (const s of director.STAGES.flatMap((x) => x.steps)) expect(named, s.module).toContain(s.module);
+    expect(toChat({ error: 'not a URL' })).toContain('not a URL');
+    expect(toChat({ target: 'x', ran: [], report: null })).toContain('found nothing');
+  });
+  it('the route sends it and the phone shows it with the prompt that was tapped', () => {
+    const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+    expect(read('src/server.js')).toMatch(/toChat\(r, \{ prompt/);
+    const phone = read('mobile/app/src/main/java/engineer/myapp/gbmobile/MainActivity.kt');
+    expect(phone).toMatch(/runDirectorInChat\(tgt, text\.trim\(\)\)/);
+    expect(phone).toMatch(/reply = r\.optString\("chat"\)/);
+  });
+});
+
+describe('the App Map sheet follows a run', () => {
+  let dir, prev, tw, sheetOf;
+  const mods = ['../src/recon/targetWorkspace', '../src/recon/appMapSheet', '../src/recon/report'];
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-map-')); prev = [process.env.PROFILE_DIR, process.env.DATA_DIR]; process.env.PROFILE_DIR = dir; process.env.DATA_DIR = dir;
+    for (const m of mods) delete require.cache[require.resolve(m)]; tw = require('../src/recon/targetWorkspace'); sheetOf = require('../src/recon/appMapSheet').toSheet; });
+  afterEach(() => { for (const [k, v] of [['PROFILE_DIR', prev[0]], ['DATA_DIR', prev[1]]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    for (const m of mods) delete require.cache[require.resolve(m)]; fs.rmSync(dir, { recursive: true, force: true }); });
+  const lines = (kind) => sheetOf(tw.getTargetWorkspace('https://shop.example')).split('\n').map((l) => l.split('\t')).filter((l) => l[0] === kind);
+  const go = (headerFindings) => director.run('https://shop.example', { recon: {
+    ingestAuditData: tw.ingestAuditData, recordRun: tw.recordRun,
+    auditHttpHeaders: async () => ({ findings: headerFindings }), auditPolyglotSsti: async () => ({ findings: [] }),
+    auditTlsHealth: async () => ({ error: 'connection refused', findings: [] }),
+  } });
+
+  it('marks what ran, never what failed or did not run, and lists findings and the run', async () => {
+    expect(lines('V')).toEqual([]);
+    const r = await go([{ title: 'Missing\theader', severity: 'LOW', evidence: 'x' }]);
+    expect(r.failed.find((x) => x.module === 'auditTlsHealth').why).toContain('connection refused');
+    const v = Object.fromEntries(lines('V').map((l) => [l[1], l[2]]));
+    expect(v).toEqual({ http_headers: 'UNSAFE', polyglot_ssti: 'SAFE', attack_chains: 'SAFE' });
+    expect(lines('F')).toEqual([['F', 'Missing header', 'LOW']]);      // a tab in a title cannot break the line
+    expect(lines('H')).toHaveLength(1); expect(lines('G')[0][1]).toBe('100');
+  });
+  it('a finding that a later run no longer sees leaves the sheet', async () => {
+    await go([{ title: 'Missing header', severity: 'LOW' }]); await new Promise((r) => setTimeout(r, 5)); await go([]);
+    expect(lines('F')).toEqual([]); expect(lines('H')).toHaveLength(2);
+    expect(lines('V').find((l) => l[1] === 'http_headers')[2]).toBe('SAFE');
+  });
+  it('every check of the director has a place in the sheet, and every place exists in the app', () => {
+    const { VECTOR_OF } = require('../src/recon/appMapSheet');
+    for (const s of director.STAGES.flatMap((x) => x.steps)) expect(VECTOR_OF[s.source], s.source).toBeTruthy();
+    const screen = fs.readFileSync(path.join(__dirname, '../mobile/shared/src/commonMain/kotlin/engineer/myapp/gb/shared/AssistantScreen.kt'), 'utf8');
+    for (const id of new Set(Object.values(VECTOR_OF))) expect(screen, id).toContain(`id = "${id}"`);
+  });
+});
