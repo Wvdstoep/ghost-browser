@@ -518,11 +518,29 @@ class Hub:
 # round — silently, with an exit code of zero.
 _TOOL = re.compile(r'\{\\"tool\\":\\"([a-z_]+)\\"')
 _GOLD = '"tier":"gold"'
+_INDEX = re.compile(r'\\"index\\":')
 
 
 def label_of(line):
     m = _TOOL.search(line)
     return (m.group(1) if m else None), (_GOLD in line or '"tier": "gold"' in line)
+
+
+def sighted_index(line):
+    """The scarce, high-value turn: act on a NUMBERED element you can see.
+
+    `click`/`type` with an `index` arg, taken AFTER a page or numbered list was observed
+    (`meta.sighted`). This is the core browser skill — reach for the thing on the page by its
+    number — and it is the one the corpus has almost none of: the build drops every index turn
+    with no marks in front of it (`an index with no list to read it from`), so what survives is
+    both correct AND rare (~2.4% of the set). Read off the raw line, like label_of, so a 140 MB
+    file is not parsed twice. Both compact and spaced JSON are matched, same as _GOLD."""
+    tool, _ = label_of(line)
+    if tool not in ('click', 'type'):
+        return False
+    if not _INDEX.search(line):
+        return False
+    return ('"sighted":true' in line) or ('"sighted": true' in line)
 
 
 # A rare tool still has to appear often enough to be learnable at all, and a common one must not
@@ -533,7 +551,7 @@ FLOOR = 4          # every tool present in the corpus gets at least this many
 CAP_SHARE = 0.15   # and none may take more than this fraction of the round
 
 
-def stratified(lines, budget, seed=None):
+def stratified(lines, budget, seed=None, index_share=0.0, index_repeat_cap=3, note=None):
     """Take `budget` turns, keeping the shape of the real distribution but trimming its extremes.
 
     WHAT THIS REPLACED, AND WHY IT HAD TO GO.
@@ -561,9 +579,38 @@ def stratified(lines, budget, seed=None):
     wrong. The evaluation seed stays fixed, deliberately and separately, because that is what makes
     two rounds comparable at all; it is only the TRAINING draw that has to move.
 
+    OVERSAMPLING THE ONE SKILL THE CORPUS STARVES.
+
+    Proportional-by-tool is right for `open`/`read`/`look`, but it drowns the rarest thing that
+    matters most: the sighted index turn (click/type on a numbered element you can see), ~2.4% of
+    the set. At its real share a round shows the model a handful of them and it never learns to act
+    on the page — which is exactly the gap between a 34% exam and 5.8% live. So `index_share` of the
+    round is RESERVED for sighted_index turns before the proportional draw spends the rest. The pool
+    is tiny (hundreds), so it is filled by cycling, each unique repeated at most `index_repeat_cap`
+    times — bounded on purpose: oversampling a minority class is standard, but the lesson above
+    (never show one slice ten times) means the repeat is capped, not open. As real sessions add more
+    sighted index turns the cap stops binding and the share holds on genuine variety. index_share=0
+    restores the pure proportional draw.
+
     Works on INDICES into the raw lines, and parses only what it keeps."""
     if seed is None:
         seed = int(time.time())
+    note = note or (lambda *_: None)
+
+    # Reserve the scarce-skill slice first, so the proportional draw below only spends what is left.
+    reserved = []
+    if index_share > 0:
+        idx = [i for i, line in enumerate(lines) if sighted_index(line)]
+        if idx:
+            r0 = random.Random((seed ^ 0x1D) & 0x7fffffff)
+            r0.shuffle(idx)
+            idx.sort(key=lambda i: 0 if label_of(lines[i])[1] else 1)  # gold first, shuffled within tier
+            target = min(int(budget * index_share), len(idx) * index_repeat_cap)
+            reserved = [idx[k % len(idx)] for k in range(target)]
+            note(f"reserved {len(reserved)} sighted-index turns "
+                 f"({len(idx)} unique x<={index_repeat_cap}) = {len(reserved)/max(1,budget):.0%} of the round")
+    budget = max(0, budget - len(reserved))
+
     by_tool = defaultdict(list)
     for i, line in enumerate(lines):
         tool, gold = label_of(line)
@@ -610,6 +657,11 @@ def stratified(lines, budget, seed=None):
     picked = []
     for tool, n in want.items():
         picked.extend(i for _, i in by_tool[tool][:n])
+    # The reserved sighted-index turns ride ALONGSIDE the proportional draw (they were taken out of
+    # the budget above, not out of the pool), so the distribution keeps its shape and the scarce
+    # skill still gets its guaranteed share. Duplicates are separate parsed rows — the loader sees
+    # them as distinct examples, which is the whole point of oversampling.
+    picked.extend(reserved)
     rnd.shuffle(picked)
     return [json.loads(lines[j]) for j in picked]
 
@@ -754,6 +806,12 @@ def main():
     ap.add_argument("--bf16", action="store_true", help="bfloat16 on a GPU; ignored on CPU")
     ap.add_argument("--cpu", action="store_true", help="stay on the CPU even when a GPU is present")
     ap.add_argument("--slice", type=int, default=None, help="turns to ask the controller for; default fits the hours")
+    ap.add_argument("--index-share", type=float, default=0.15,
+                    help="share of the round RESERVED for sighted index turns (click/type on a seen numbered element) — "
+                         "the scarce core skill; 0 disables oversampling and restores the pure proportional draw")
+    ap.add_argument("--index-repeat-cap", type=int, default=3,
+                    help="each unique sighted-index turn is shown at most this many times when filling --index-share "
+                         "(bounds overfitting to a tiny pool; the cap stops binding as real sessions add variety)")
     ap.add_argument("--validate-every", type=float, default=60.0,
                     help="minutes between validation checks on CPU; on a GPU every 200 optimiser steps")
     ap.add_argument("--validate-turns", type=int, default=64, help="held-out turns the validation loss is taken on")
@@ -1078,7 +1136,8 @@ def main():
     want = len(all_rows)
     draw_seed = args.seed if args.seed is not None else int(time.time())
     torch.manual_seed(draw_seed)
-    rows = stratified(all_rows, budget=min(len(all_rows), want), seed=draw_seed)
+    rows = stratified(all_rows, budget=min(len(all_rows), want), seed=draw_seed,
+                      index_share=args.index_share, index_repeat_cap=args.index_repeat_cap, note=hub.note)
     hub.note(f"drew {min(len(all_rows), want)} turns with seed {draw_seed}")
     del all_rows
     print(f"round will draw on {len(rows)} turns", flush=True)
