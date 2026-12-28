@@ -3159,7 +3159,16 @@ async function servingState() {
  * sha256, then a create naming that blob. From then on the tag is a model the serving switch
  * can name, and promotion is the thing that asks the laptop for it.
  */
-const MODELS_DIR = () => process.env.MODELS_DIR || '/models';
+/*
+ * WHERE ADAPTERS AND MODELS LIVE. Once this was its own `/models` volume, mounted beside the
+ * Ollama sidecar. That sidecar and its volume are gone (the node has no headroom to serve), so
+ * `/models` is no longer mounted — writing there either fails (a read-only layer) or is lost on
+ * the next restart. A PUT of a trained adapter then dies mid-body with "connection reset", and a
+ * later fetch of it 404s: the round trains for hours and its adapter cannot be delivered. So the
+ * default now lives on the ONE volume that is always mounted and persistent — the profiles volume,
+ * where every round, slice and job already lives. An explicit MODELS_DIR still wins when set.
+ */
+const MODELS_DIR = () => process.env.MODELS_DIR || require('path').join(process.env.PROFILE_DIR || '/profiles', 'models');
 const safeTag = (s) => String(s || '').replace(/[^a-zA-Z0-9._:-]/g, '').replace(/^[.:]+|[.:]+$/g, '').slice(0, 80);
 app.put('/v1/training/models/:tag/file', authed, (req, res) => {
   const tag = safeTag(req.params.tag);
