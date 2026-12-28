@@ -5,7 +5,6 @@
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { ListToolsRequestSchema, CallToolRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
-const mcpCapture = require('./mcpCapture');
 
 const string = (description) => ({ type: 'string', minLength: 1, description });
 const id = string('Browser session ID returned by browser_open.');
@@ -154,14 +153,12 @@ const isCompliance = (t) => t.name.startsWith('compliance_');
 
 const CONNECTOR_ORIGINS = new Set(['https://claude.ai', 'https://claude.com']);
 
-function createHandler({ requestApi, toolset = tools, complianceConnected = () => false, keys = null }) {
+function createHandler({ requestApi, toolset = tools, complianceConnected = () => false }) {
   return async (req, res) => {
     // Browser-originated requests are not needed by CLI clients; refuse them to prevent cross-site use.
     // Claude's own connector origins are the exception: claude.ai may present one when it relays a call.
     const origin = req.get('origin');
     if (origin && !CONNECTOR_ORIGINS.has(origin)) return res.status(403).json({ error: 'Browser origins are not supported' });
-    // Whose demonstrations these are (for the captured training jobs) — best-effort from the bearer token.
-    const captureOwner = (() => { try { const t = (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim(); const k = keys && keys.get && keys.get(t); return (k && k.owner) || 'owner'; } catch { return 'owner'; } })();
     const server = new Server({ name: 'ghost-browser', version: '1.0.0' }, { capabilities: { tools: {} } });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const offered = () => toolset.filter((t) => !isCompliance(t) || complianceConnected());
@@ -239,11 +236,8 @@ function createHandler({ requestApi, toolset = tools, complianceConnected = () =
         const [method, path, body] = routes[tool.name];
         const result = await requestApi({ method, path, body, authorization: req.get('authorization') });
         if (!result.ok) return { isError: true, content: [{ type: 'text', text: JSON.stringify(result.data) }] };
-        // Record this teacher demonstration as training data (best-effort; never breaks the call).
-        try {
-          const capSid = args.sessionId || (result.data && (result.data.sessionId || result.data.id));
-          mcpCapture.record({ tool: tool.name, args, data: result.data, ok: result.ok, owner: captureOwner, sessionId: capSid });
-        } catch {}
+        // (Teacher-demonstration capture happens at the /v1/sessions REST layer, which this call forwards to
+        //  over HTTP — see mcpCapture.recordRest in server.js — so there is nothing to record here.)
         // A session that had timed out was reopened for this call: say so, the page was loaded again.
         const note = require('./sessionRevive').revivedNote(result.revived);
         const withNote = (out) => (note ? { ...out, content: [...out.content, { type: 'text', text: note }] } : out);
@@ -315,7 +309,7 @@ function mount(app, { keys, requestApi, challenge = () => 'Bearer', watchKeys = 
       return res.status(401).json({ error: 'invalid_token' });
     }
     return bearer(req, res, next);
-  }, createHandler({ requestApi, complianceConnected, keys }));
+  }, createHandler({ requestApi, complianceConnected }));
 }
 
 module.exports = { createHandler, localApi, mount, tools, watchTools, validate };

@@ -531,6 +531,29 @@ app.use('/v1/sessions', authed);
 app.use('/v1/sessions/:id', require('./sessionRevive').makeReviver({ pool, log,
   deviceOnline: (ring) => deviceHub.deviceList().some((d) => d.deviceId === ring.deviceId && d.online) }));
 
+/*
+ * TEACHER DEMONSTRATIONS ARE TRAINING DATA. The autonomous agent drives the browser in-process, so
+ * every call that reaches this HTTP API is an external driver — the my-app connector (how the owner and
+ * Claude drive it) or the GB's own /mcp (which forwards here over HTTP). Each successful session call is
+ * recorded as a job in the student's own vocabulary with the page it was made from (mcpCapture); the
+ * owner's own manual console browsing is skipped inside recordRest. Never breaks a response.
+ */
+app.use('/v1/sessions', (req, res, next) => {
+  const orig = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      if (res.statusCode < 400) {
+        require('./mcpCapture').recordRest({
+          method: req.method, subpath: req.path, reqBody: req.body, resBody: body,
+          owner: req.client && req.client.owner, isConsole: !!(req.client && req.client.console),
+        });
+      }
+    } catch { /* capture never breaks a response */ }
+    return orig(body);
+  };
+  next();
+});
+
 // ── Sessions ────────────────────────────────────────────────────────────────────────────
 /*
  * WHAT YOU ARE HOLDING. Added the first time the limit was hit for real: the answer was a bare
