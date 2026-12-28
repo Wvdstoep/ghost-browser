@@ -131,48 +131,4 @@ function record({ tool, args = {}, data = {}, ok, owner, sessionId }) {
   } catch { /* capture must never break a browser call */ }
 }
 
-// A /v1/sessions/<id>/<action> endpoint -> the browser_* tool it is the REST form of. The session REST
-// API and the MCP tools are the same surface (mcp.js forwards one to the other), so the same translation
-// and the same student vocabulary apply.
-const REST = {
-  navigate:      (b) => ({ tool: 'browser_navigate', args: { url: b.url } }),
-  content:       (_b, d) => ({ tool: 'browser_read', data: d }),
-  analyze:       (_b, d) => ({ tool: 'browser_analyze', data: d }),
-  click:         (b) => ({ tool: 'browser_click', args: b }),
-  type:          (b) => ({ tool: 'browser_type', args: b }),
-  keys:          (b) => ({ tool: 'browser_press_key', args: b }),
-  scroll:        (b) => ({ tool: 'browser_scroll', args: b }),
-  wait:          (b) => ({ tool: 'browser_wait_for', args: b }),
-  'upload-file': (b) => ({ tool: 'browser_upload_file', args: b }),
-};
-
-/**
- * CAPTURE ONE SUCCESSFUL /v1/sessions REST CALL — the real entry point.
- *
- * The autonomous agent drives the browser IN-PROCESS (a Playwright page object), never over HTTP, and
- * records its own jobs. So every call to the HTTP session API is an EXTERNAL driver: the my-app
- * connector (how the owner and Claude drive it), or the GB's own /mcp (which forwards here over HTTP).
- * The owner's own manual console browsing is skipped — it is their private browsing, not a demonstration.
- *
- * `subpath` is req.path under the /v1/sessions mount: "/" (create), "/<id>" (close) or "/<id>/<action>".
- */
-function recordRest({ method, subpath = '', reqBody = {}, resBody = {}, owner, isConsole } = {}) {
-  try {
-    if (isConsole) return;                                  // the owner's own browsing is not a teacher run
-    const seg = String(subpath || '').split('/').filter(Boolean);
-    if (method === 'POST' && seg.length === 0) {            // POST /v1/sessions -> open
-      const sid = resBody && (resBody.sessionId || resBody.id);
-      if (sid) record({ tool: 'browser_open', data: resBody, ok: true, owner, sessionId: sid });
-      return;
-    }
-    const sid = seg[0];
-    if (!sid) return;
-    if (method === 'DELETE' && seg.length === 1) { record({ tool: 'browser_close', ok: true, owner, sessionId: sid }); return; }
-    const make = REST[seg[1]];
-    if (!make) return;
-    const r = make(reqBody || {}, resBody || {});
-    record({ tool: r.tool, args: r.args || {}, data: r.data || {}, ok: true, owner, sessionId: sid });
-  } catch { /* capture must never break a browser call */ }
-}
-
-module.exports = { record, recordRest, marksText, DECISION, REST, _open: open };
+module.exports = { record, marksText, DECISION, _open: open };
