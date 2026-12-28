@@ -465,3 +465,45 @@ describe('a different student is measured, not promoted by itself', () => {
     expect(out.hold).toBeFalsy();
   });
 });
+
+describe('a dispatch nobody turned into a round is let go', () => {
+  /*
+   * The round this file was written for: a Colab node was handed its share, its tab reloaded before
+   * it registered the round, and the pending sat in the file — so the tick saw "work is out", a
+   * fresh node of the same name stood idle, and nothing trained until the three-hour pending
+   * expired. The pending must be let go after a short grace so the next tick dispatches afresh.
+   */
+  const GRACE = 8 * 60 * 1000;
+
+  it('drops an unclaimed pending once the grace has passed', () => {
+    training.setPending({ scope: 'base', device: 'Colab node', turns: 4320 });
+    const future = Date.now() + GRACE + 60 * 1000;
+    const dropped = training.dropUnclaimedPendings(future);
+    expect(dropped).toEqual(['Colab node']);
+    expect(training.pendingList(future)).toHaveLength(0);
+  });
+
+  it('keeps a pending still inside the grace, so a node that is fetching is not cut off', () => {
+    training.setPending({ scope: 'base', device: 'Colab node', turns: 4320 });
+    const soon = Date.now() + 60 * 1000;
+    expect(training.dropUnclaimedPendings(soon)).toEqual([]);
+    expect(training.pendingList(soon)).toHaveLength(1);
+  });
+
+  it('keeps an old pending whose device already has a running round', () => {
+    /* A round registered under a scope does not consume the pending; the guard must not drop a
+       dispatch that is in fact being worked. */
+    training.startRound({ device: 'Colab node', scope: { level: 'base', name: '', key: 'base' } });
+    training.setPending({ scope: 'base', device: 'Colab node', turns: 4320 });
+    const future = Date.now() + GRACE + 60 * 1000;
+    expect(training.dropUnclaimedPendings(future)).toEqual([]);
+    expect(training.pendingList(future)).toHaveLength(1);
+  });
+
+  it('leaves a merge pending alone — merges have their own retry', () => {
+    training.setPending({ scope: 'base', device: 'laptop', batch: 'b1', merge: true });
+    const future = Date.now() + GRACE + 60 * 1000;
+    expect(training.dropUnclaimedPendings(future)).toEqual([]);
+    expect(training.pendingList(future)).toHaveLength(1);
+  });
+});

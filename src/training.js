@@ -93,6 +93,31 @@ function takePending(device = '', now = Date.now()) {
 }
 /** Drop a machine's pending dispatch - it refused, or it registered. */
 function clearPending(device) { writeJson(PENDING(), pendingList().filter((x) => !same(x.device, device))); }
+/*
+ * A DISPATCH THE NODE NEVER TURNED INTO A ROUND. Registration consumes the pending (takePending in
+ * startRound), so a pending still in the list means no round ever registered for it. The push that
+ * set it can be lost — the machine reconnected under a new socket (a Colab node whose tab reloaded)
+ * or died mid-fetch — and then the pending sits for the full PENDING_MS (3 h), and because the tick
+ * treats "a pending exists" as "work is already out", it blocks every fresh dispatch while a live
+ * machine of the same name stands idle. After a short grace with still no running round for its
+ * device, drop it so the next tick dispatches afresh to whoever is online. Merges are left alone -
+ * they have their own retry (batchesAwaitingMerge). Returns the devices whose pending was dropped.
+ */
+const UNCLAIMED_MS = 8 * 60 * 1000;
+function dropUnclaimedPendings(now = Date.now(), graceMs = UNCLAIMED_MS) {
+  const rounds = allRounds();
+  const runningFor = (dev) => rounds.some((r) => r.status === 'running' && same(r.device, dev));
+  const list = pendingList(now);
+  const keep = [];
+  const dropped = [];
+  for (const p of list) {
+    const age = now - (Date.parse(p.at) || 0);
+    if (!p.merge && age > graceMs && !runningFor(p.device)) { dropped.push(p.device); continue; }
+    keep.push(p);
+  }
+  if (dropped.length) writeJson(PENDING(), keep);
+  return dropped;
+}
 /** The scope a round trains, or the pending one when the round is not registered yet. */
 function scopeOfRound(id, device = '') {
   if (id) { const r = allRounds().find((x) => x.id === id); if (r) return normScope(r.scope || 'base'); }
@@ -911,4 +936,4 @@ function state({ corpus, manifest, preflight, trainers } = {}) {
   };
 }
 
-module.exports = { studentOf, releaseClaims, MAX_COLLAPSE, MIN_PAPER, CLAIM_MS, recordLearned, warmStartFor, servingBar, slotFree, markTrial, discardRound, claimBaseline, stopRound, dropPending, baselineFor, rememberBaseline, baselineKey, setAdapterHub, batchReadyToMerge, batchesAwaitingMerge, inBatch, pendingList, clearPending, startRound, noteRound, checkRound, setAdapter, endRound, promote, current, adapterFor, allRounds, state, byDevice, autoOn, setAuto, trainerOn, setTrainer, trainerList, setPending, peekPending, takePending, scopeOfRound, DIR };
+module.exports = { studentOf, releaseClaims, MAX_COLLAPSE, MIN_PAPER, CLAIM_MS, recordLearned, warmStartFor, servingBar, slotFree, markTrial, discardRound, claimBaseline, stopRound, dropPending, baselineFor, rememberBaseline, baselineKey, setAdapterHub, batchReadyToMerge, batchesAwaitingMerge, inBatch, pendingList, clearPending, dropUnclaimedPendings, startRound, noteRound, checkRound, setAdapter, endRound, promote, current, adapterFor, allRounds, state, byDevice, autoOn, setAuto, trainerOn, setTrainer, trainerList, setPending, peekPending, takePending, scopeOfRound, DIR };

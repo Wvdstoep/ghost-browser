@@ -4349,6 +4349,12 @@ const trainingTick = () => {
     /* A batch whose shares are in and whose merge never started (no machine was free when the
        last share arrived) is merged first: the merge is the batch's last step, not a new round. */
     for (const id of training.batchesAwaitingMerge()) mergeIfReady(id).catch((e) => log.warn(`training: merge retry — ${e.message}`));
+    /* A dispatch the machine never turned into a round (its push was lost — a Colab node whose tab
+       reloaded, a share that died mid-fetch) would otherwise sit for PENDING_MS and block every
+       fresh dispatch while a live machine stands idle. Drop the unclaimed ones first, so the pass
+       below dispatches afresh to whoever is online. */
+    const freed = training.dropUnclaimedPendings();
+    if (freed.length) log.info(`training: dropped ${freed.length} unclaimed dispatch(es) nobody turned into a round — ${freed.join(', ')}`);
     const open = training.allRounds().some((r) => r.status === 'running') || training.pendingList().length > 0;
     if (open) { dispatchAll().catch(() => {}); return; }
     /* Every free machine in one pass: the second laptop gets its share now, not in ten minutes. */
