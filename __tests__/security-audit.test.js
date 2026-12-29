@@ -314,3 +314,21 @@ describe('training dispatch: loraR / loraAlpha / epochs / slice are forwarded, d
     expect(node).toMatch(/val = body\.get\(key\)\n\s+if val:\n\s+cmd \+= \[flag, str\(val\)\]/);
   });
 });
+
+// ── 2026-12-29: a re-roll can start FROM SCRATCH instead of continuing from what the scope points at ──
+describe('training dispatch: fromScratch starts from the bare model', () => {
+  const server = src('server.js');
+  it('the route forwards it and dispatchRound takes it', () => {
+    expect(server).toContain('fromScratch: !!b.fromScratch');
+    expect(server).toMatch(/async function dispatchRound\(\{[^}]*fromScratch = false \} = \{\}\)/);
+  });
+  it('empties the base and skips the checkpoint carry-over', () => {
+    const fn = server.slice(server.indexOf('async function dispatchRound('), server.indexOf('async function dispatchAll('));
+    expect(fn).toMatch(/if \(fromScratch\) base = '';/);
+    expect(fn).toContain('if (!base && !fromScratch) {');
+    expect(fn).toContain("base: fromScratch ? '' : (plan.base || '')");
+    // the emptying comes after base is first read from the plan, and before it is sent
+    expect(fn.indexOf("if (fromScratch) base = '';")).toBeGreaterThan(fn.indexOf("let base = dev.base || '';"));
+    expect(fn.indexOf("if (fromScratch) base = '';")).toBeLessThan(fn.indexOf("path: '/v1/train_round'"));
+  });
+});

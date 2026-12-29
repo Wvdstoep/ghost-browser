@@ -4157,7 +4157,7 @@ setInterval(() => {
   })().catch((e) => log.warn(`[gpu] watch: ${e.message}`));
 }, 3 * 60 * 1000).unref?.();
 
-async function dispatchRound({ force = false, scope = '', student = '', device = '', bf16 = false, loraR = 0, loraAlpha = 0, epochs = 0, slice = 0 } = {}) {
+async function dispatchRound({ force = false, scope = '', student = '', device = '', bf16 = false, loraR = 0, loraAlpha = 0, epochs = 0, slice = 0, fromScratch = false } = {}) {
   const { plan: planned, usable } = planNow();
   let plan = planned;
   /*
@@ -4214,7 +4214,7 @@ async function dispatchRound({ force = false, scope = '', student = '', device =
   const speed = sizing.secPerTurnFor(dev.device, training.allRounds(), { gpu: gpuNode });
   const perMachine = sizing.turnsFor({ hours: hoursEach, secPerTurn: speed });
   const batchTurns = perMachine * share;
-  training.setPending({ scope: plan.scope || 'base', device: dev.device || (onGpu ? 'gpu-runpod' : ''), base: plan.base || '', batch, share, turns: perMachine, hours: hoursEach, mode, student });
+  training.setPending({ scope: plan.scope || 'base', device: dev.device || (onGpu ? 'gpu-runpod' : ''), base: fromScratch ? '' : (plan.base || ''), batch, share, turns: perMachine, hours: hoursEach, mode, student });
   if (onGpu) return rentRound({ plan });
   /*
    * A RETRY CONTINUES FROM THE CHECKPOINT, NOT FROM ZERO. A round that died or was stopped on
@@ -4223,6 +4223,9 @@ async function dispatchRound({ force = false, scope = '', student = '', device =
    * Twelve hours of a laptop are not thrown away for a crash in the eleventh.
    */
   let base = dev.base || '';
+  /* FROM SCRATCH, WHEN A PERSON SAYS SO. A re-roll of a lost adapter must not continue from whatever the
+     scope points at - on 2026-12-29 that was a promoted adapter whose file no longer existed. */
+  if (fromScratch) base = '';
   /*
    * AND NOT ANOTHER MODEL'S ADAPTER. Shapes come from the network underneath, so a start that
    * belongs to a different student does not degrade - it fails at load, in a rented hour. A new
@@ -4249,7 +4252,7 @@ async function dispatchRound({ force = false, scope = '', student = '', device =
     }
   }
   let carried = '';
-  if (!base) {
+  if (!base && !fromScratch) {
     const key = (plan.scope && plan.scope.key) || 'base';
     /*
      * THE CHECKPOINT TRAVELS. From the same machine, its local path; from any machine, the
@@ -4341,7 +4344,7 @@ async function dispatchAll() {
 
 app.post('/v1/training/dispatch', authed, async (req, res) => {
   const b = req.body || {};
-  try { res.json(await dispatchRound({ force: !!b.force, scope: String(b.scope || ''), student: String(b.student || ''), device: String(b.device || ''), bf16: !!b.bf16, loraR: Number(b.loraR) || 0, loraAlpha: Number(b.loraAlpha) || 0, epochs: Number(b.epochs) || 0, slice: Number(b.slice) || 0 })); }
+  try { res.json(await dispatchRound({ force: !!b.force, scope: String(b.scope || ''), student: String(b.student || ''), device: String(b.device || ''), bf16: !!b.bf16, loraR: Number(b.loraR) || 0, loraAlpha: Number(b.loraAlpha) || 0, epochs: Number(b.epochs) || 0, slice: Number(b.slice) || 0, fromScratch: !!b.fromScratch })); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
