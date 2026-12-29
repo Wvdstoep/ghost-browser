@@ -2635,10 +2635,24 @@ app.put('/v1/training/rounds/:id/adapter', authed, (req, res) => {
     try { fsx.mkdirSync(pdir, { recursive: true }); } catch (e) { return res.status(500).json({ error: e.message }); }
     const pfile = pathx.join(pdir, `part-${String(chunk).padStart(4, '0')}`);
     const pout = fsx.createWriteStream(`${pfile}.tmp`);
+    const expected = Number(req.headers['content-length']) || 0;
     let pbytes = 0;
+    let aborted = false;
     req.on('data', (b) => { pbytes += b.length; });
+    /*
+     * A rented session that drops mid-body must NOT leave a short piece behind that later joins into a
+     * truncated adapter - that is exactly how r-my87z50w-cl29 lost ~19 MB and became unloadable. Tear
+     * the temp down and refuse the piece so the uploader sends it again; a piece is only kept when the
+     * body arrived whole (byte count matches the declared Content-Length).
+     */
+    req.on('aborted', () => { aborted = true; try { fsx.rmSync(`${pfile}.tmp`, { force: true }); } catch (e) { /* gone */ } });
     req.pipe(pout);
     pout.on('finish', () => {
+      if (aborted || (expected && pbytes !== expected)) {
+        try { fsx.rmSync(`${pfile}.tmp`, { force: true }); } catch (e) { /* gone */ }
+        if (!res.headersSent) res.status(400).json({ error: `piece ${chunk} of ${of} arrived short (${pbytes} of ${expected || '?'} bytes) - send it again` });
+        return;
+      }
       try { fsx.renameSync(`${pfile}.tmp`, pfile); } catch (e) { return res.status(500).json({ error: e.message }); }
       const have = (() => { try { return fsx.readdirSync(pdir).filter((f) => /^part-\d+$/.test(f)).length; } catch (e) { return 0; } })();
       if (have < of) return res.json({ ok: true, name, piece: chunk, of, have, bytes: pbytes });
@@ -2660,21 +2674,30 @@ app.put('/v1/training/rounds/:id/adapter', authed, (req, res) => {
         });
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
-    pout.on('error', (e) => res.status(500).json({ error: e.message }));
+    pout.on('error', (e) => { if (!res.headersSent) res.status(500).json({ error: e.message }); });
     return;
   }
   const out = fsx.createWriteStream(`${file}.part`);
+  const expected = Number(req.headers['content-length']) || 0;
   let bytes = 0;
+  let aborted = false;
   req.on('data', (b) => { bytes += b.length; });
+  req.on('aborted', () => { aborted = true; try { fsx.rmSync(`${file}.part`, { force: true }); } catch (e) { /* gone */ } });
   req.pipe(out);
   out.on('finish', () => {
+    /* Same guard as the chunked path: a body that arrived short never becomes the adapter. */
+    if (aborted || (expected && bytes !== expected)) {
+      try { fsx.rmSync(`${file}.part`, { force: true }); } catch (e) { /* gone */ }
+      if (!res.headersSent) res.status(400).json({ error: `adapter arrived short (${bytes} of ${expected || '?'} bytes) - send it again` });
+      return;
+    }
     fsx.renameSync(`${file}.part`, file);
     training.setAdapterHub(id, `hub:${name}`, part);
     log.info(`training: ${part ? 'checkpoint' : 'adapter'} of ${id} is on the hub (${Math.round(bytes / 1e6)} MB)`);
     res.json({ ok: true, name, bytes });
     setTimeout(() => { mergeIfReady(id).catch((e) => log.warn(`training: merge check — ${e.message}`)); }, 1000);
   });
-  out.on('error', (e) => res.status(500).json({ error: e.message }));
+  out.on('error', (e) => { if (!res.headersSent) res.status(500).json({ error: e.message }); });
 });
 
 /**
@@ -4134,7 +4157,7 @@ setInterval(() => {
   })().catch((e) => log.warn(`[gpu] watch: ${e.message}`));
 }, 3 * 60 * 1000).unref?.();
 
-async function dispatchRound({ force = false, scope = '', student = '', device = '', bf16 = false } = {}) {
+async function dispatchRound({ force = false, scope = '', student = '', device = '', bf16 = false, loraR = 0, loraAlpha = 0, epochs = 0, slice = 0 } = {}) {
   const { plan: planned, usable } = planNow();
   let plan = planned;
   /*
@@ -4278,6 +4301,16 @@ async function dispatchRound({ force = false, scope = '', student = '', device =
          * without erasing. The trainer's own default stands when nothing is sent.
          */
         ...(base ? { lr: CONTINUE_LR } : {}),
+        /*
+         * HYPERPARAMETERS A PERSON SET FOR THIS ONE ROUND, forwarded to the trainer when given and
+         * nothing otherwise (the trainer's own defaults then stand, so every other round is unchanged).
+         * Used to re-roll a lost adapter at a bigger size: the whole set (slice), more LoRA capacity
+         * (loraR/loraAlpha), and the passes over it (epochs).
+         */
+        ...(loraR ? { loraR } : {}),
+        ...(loraAlpha ? { loraAlpha } : {}),
+        ...(epochs ? { epochs } : {}),
+        ...(slice ? { slice } : {}),
       },
     }, 30000);
     /* The machine answers whether it took the round; a refusal is a refusal, not a hand-over. */
@@ -4308,7 +4341,7 @@ async function dispatchAll() {
 
 app.post('/v1/training/dispatch', authed, async (req, res) => {
   const b = req.body || {};
-  try { res.json(await dispatchRound({ force: !!b.force, scope: String(b.scope || ''), student: String(b.student || ''), device: String(b.device || ''), bf16: !!b.bf16 })); }
+  try { res.json(await dispatchRound({ force: !!b.force, scope: String(b.scope || ''), student: String(b.student || ''), device: String(b.device || ''), bf16: !!b.bf16, loraR: Number(b.loraR) || 0, loraAlpha: Number(b.loraAlpha) || 0, epochs: Number(b.epochs) || 0, slice: Number(b.slice) || 0 })); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -5083,7 +5116,7 @@ app.post('/v1/training/nodes/modal/stop', authed, async (req, res) => {
 });
 
 app.get('/v1/training/script/:name', authed, (req, res) => {
-  const ok = ['train_round.py', 'evaluate.py', 'export_model.py', 'gb_node.py', 'gb_modal.py'];
+  const ok = ['train_round.py', 'evaluate.py', 'export_model.py', 'export_task.py', 'gb_node.py', 'gb_modal.py'];
   if (!ok.includes(req.params.name)) return res.status(404).json({ error: 'no such script' });
   const p = require('path').join(__dirname, '..', 'training', req.params.name);
   if (!require('fs').existsSync(p)) return res.status(404).json({ error: 'not in this build' });

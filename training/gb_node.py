@@ -240,6 +240,13 @@ def run_round(body):
     # thirty gigabytes for a Gemma; the card holds twenty-four. Off unless the hub asks.
     if body.get("bf16"):
         cmd += ["--bf16"]
+    # HYPERPARAMETERS THE HUB SET FOR THIS ONE ROUND. Each is forwarded only when sent; nothing sent
+    # means the trainer's own default stands, so an ordinary round is unchanged. Used to re-roll a
+    # bigger adapter (whole-set slice, more LoRA capacity, the passes over it).
+    for key, flag in (("loraR", "--lora-r"), ("loraAlpha", "--lora-alpha"), ("epochs", "--epochs"), ("slice", "--slice")):
+        val = body.get(key)
+        if val:
+            cmd += [flag, str(val)]
     env = dict(os.environ, GB_HUB=HUB, GB_TOKEN=TOKEN, GB_DEVICE=NAME, GB_CKPT_HUB="1",
                PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     # The trainer's lines go to the round log AND to this process's stdout, so a session's own

@@ -272,3 +272,45 @@ describe('the audit log page', () => {
     expect(page).toMatch(/esc\(/);   // everything from the log is escaped before it is shown
   });
 });
+
+// ── 2026-12-29: an adapter that arrived short is never stored as if it were whole ──
+// r-my87z50w-cl29 (the round that won the gate) was stored truncated to ~46 MB, both its final
+// copy and its -last checkpoint: the upload route renamed a piece into place on `finish` without
+// checking it had received what the request declared. These pins keep the refusal in place.
+describe('adapter uploads: a short or aborted body is refused, not stored', () => {
+  const server = src('server.js');
+  const start = server.indexOf("app.put('/v1/training/rounds/:id/adapter'");
+  const route = server.slice(start, server.indexOf('\n});', start));
+  it('the route exists', () => { expect(start).toBeGreaterThan(0); });
+  it('compares the bytes received with Content-Length, on both the chunked and the single-body path', () => {
+    expect(route.match(/Number\(req\.headers\['content-length'\]\)/g)).toHaveLength(2);
+    expect(route).toMatch(/aborted \|\| \(expected && pbytes !== expected\)/);
+    expect(route).toMatch(/aborted \|\| \(expected && bytes !== expected\)/);
+  });
+  it('drops the temp file and answers 400 instead of renaming a short piece into place', () => {
+    expect(route.match(/req\.on\('aborted'/g)).toHaveLength(2);
+    expect(route).toMatch(/rmSync\(`\$\{pfile\}\.tmp`/);
+    expect(route).toMatch(/rmSync\(`\$\{file\}\.part`/);
+    expect(route.match(/status\(400\)\.json\(\{ error: `(piece|adapter)[^`]*arrived short/g)).toHaveLength(2);
+    // the short check comes BEFORE the rename on each path
+    const chunked = route.slice(route.indexOf("pout.on('finish'"));
+    expect(chunked.indexOf('pbytes !== expected')).toBeLessThan(chunked.indexOf('renameSync(`${pfile}.tmp`, pfile)'));
+    const single = route.slice(route.indexOf("out.on('finish'"));
+    expect(single.indexOf('bytes !== expected')).toBeLessThan(single.indexOf('renameSync(`${file}.part`, file)'));
+  });
+});
+
+// ── 2026-12-29: per-round hyperparameters reach the trainer only when a person set them ──
+describe('training dispatch: loraR / loraAlpha / epochs / slice are forwarded, defaults stand otherwise', () => {
+  const server = src('server.js');
+  const node = fs.readFileSync(path.join(__dirname, '..', 'training', 'gb_node.py'), 'utf8').replace(/\r\n/g, '\n');
+  it('the dispatch route reads them from the body and dispatchRound sends each only when set', () => {
+    expect(server).toMatch(/loraR: Number\(b\.loraR\) \|\| 0, loraAlpha: Number\(b\.loraAlpha\) \|\| 0, epochs: Number\(b\.epochs\) \|\| 0, slice: Number\(b\.slice\) \|\| 0/);
+    expect(server).toMatch(/async function dispatchRound\(\{[^}]*loraR = 0, loraAlpha = 0, epochs = 0, slice = 0/);
+    for (const k of ['loraR', 'loraAlpha', 'epochs', 'slice']) expect(server).toContain(`...(${k} ? { ${k} } : {}),`);
+  });
+  it('the node maps each onto the trainer flag, and only when present', () => {
+    expect(node).toContain('("loraR", "--lora-r"), ("loraAlpha", "--lora-alpha"), ("epochs", "--epochs"), ("slice", "--slice")');
+    expect(node).toMatch(/val = body\.get\(key\)\n\s+if val:\n\s+cmd \+= \[flag, str\(val\)\]/);
+  });
+});

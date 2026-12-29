@@ -13,6 +13,11 @@ object ModelCatalog {
     data class Model(val id: String, val label: String, val sizeMb: Int, val url: String, val note: String, val family: String = "chatml", val gated: Boolean = false)
     val models = listOf(
         Model(
+            "gb-agent", "Ghost Browser agent — trained · no token · ~550 MB", 547,
+            "https://my-app.engineer/download/ghost-browser/model/gb-agent.task",
+            "The agent brain, trained on real Ghost Browser sessions. The best pick for running the agent on your phone. No login needed.", "chatml"
+        ),
+        Model(
             "qwen-0_5b", "Qwen 2.5 · 0.5B — fast · no token · ~550 MB", 547,
             "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
             "Runs on most modern phones (4 GB+ RAM). No login needed.", "chatml"
