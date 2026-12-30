@@ -146,3 +146,15 @@ describe('the director runs in the recon chat and has a UI (owner 2026-12-27)', 
     }
   });
 });
+
+describe('the trained agent model is one tap on the phone', () => {
+  /* 2026-12-30: round r-my92lg2b-9qo9 converted to gb-agent.task (516,094,641 bytes) and hosted on the
+     download page. The catalog entry is what the phone downloads; its size is the progress fallback. */
+  const catalog = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
+  it('points at the shared model on the download page, first in the list, ChatML', () => {
+    const first = catalog.slice(catalog.indexOf('val models = listOf('), catalog.indexOf('"qwen-0_5b"'));
+    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~490 MB", 492,/);
+    expect(first).toMatch(/"https:\/\/my-app\.engineer\/download\/ghost-browser\/model\/gb-agent\.task"/);
+    expect(first).toMatch(/"chatml"/);
+  });
+});
