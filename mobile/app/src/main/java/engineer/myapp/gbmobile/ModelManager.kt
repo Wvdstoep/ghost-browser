@@ -10,16 +10,16 @@ import java.net.URL
  *  Defaults are UNGATED (Apache-2.0) so they download with no token; Gemma stays available for anyone
  *  who supplies a free Hugging Face token after accepting Google's licence. */
 object ModelCatalog {
-    /** [maxTokens]: prompt + answer the file's KV cache holds (the trained gb-agent is converted with 4096). [trained]: it speaks
+    /** [maxTokens]: prompt + answer the file's KV cache holds (the trained gb-agent: 1280, the largest window that converts under the 2 GB write AND loads on the phone). [trained]: it speaks
      *  the hub's student protocol (StudentPrompt), not AgentCore's. */
     data class Model(val id: String, val label: String, val sizeMb: Int, val url: String, val note: String, val family: String = "chatml", val gated: Boolean = false,
                      val maxTokens: Int = 1024, val trained: Boolean = false)
     val models = listOf(
         Model(
-            "gb-agent", "Ghost Browser agent — trained · no token · ~590 MB", 592,
+            "gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,
             "https://my-app.engineer/download/ghost-browser/model/gb-agent.task",
             "The agent brain, trained on real Ghost Browser sessions. The best pick for running the agent on your phone. No login needed.", "chatml",
-            maxTokens = 4096, trained = true
+            maxTokens = 1280, trained = true
         ),
         Model(
             "qwen-0_5b", "Qwen 2.5 · 0.5B — fast · no token · ~550 MB", 547,

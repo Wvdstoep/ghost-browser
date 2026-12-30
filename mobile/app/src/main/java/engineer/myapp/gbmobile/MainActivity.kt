@@ -2104,11 +2104,12 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
      * the numbered list as marks or what the tool reported as content), so the model sees what the teacher saw. */
     @Volatile private var studentLabels: List<String> = emptyList()
 
-    private fun runStudent(brain: LocalLlm, goal: String, site: String, host: AgentHost): String {
+    private fun runStudent(brain: LocalLlm, goal: String, site: String, host: AgentHost, maxTokens: Int): String {
         val system = StudentPrompt.systemFor("general", site)
+        val budget = StudentPrompt.budgetFor(maxTokens)
         val seen = mutableListOf<StudentPrompt.Obs>()
         repeat(StudentPrompt.MAX_TURNS) {
-            val answer = brain.chat(system, StudentPrompt.userFor(goal, seen))
+            val answer = brain.chat(system, StudentPrompt.userFitted(goal, seen, system.length, budget))
             val call = StudentPrompt.parseCall(answer) ?: return answer.trim().ifBlank { "(no answer from the on-device model)" }
             val (name, argsJson) = call
             val a = try { JSONObject(argsJson) } catch (e: Exception) { JSONObject() }
@@ -2919,7 +2920,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             var status = "done"
             try {
                 // The trained model speaks the protocol it was trained on (StudentPrompt); the stock models keep AgentCore's.
-                if (model.trained) reply = runStudent(brain, text, vm.currentProfile.value ?: "default", host)
+                if (model.trained) reply = runStudent(brain, text, vm.currentProfile.value ?: "default", host, model.maxTokens)
                 else AgentCore.run(host)
             }
             catch (e: Throwable) { status = "error"; if (reply.isBlank()) reply = "The on-device model stopped: ${e.message}" }

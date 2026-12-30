@@ -153,7 +153,7 @@ describe('the trained agent model is one tap on the phone', () => {
   const catalog = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
   it('points at the shared model on the download page, first in the list, ChatML', () => {
     const first = catalog.slice(catalog.indexOf('val models = listOf('), catalog.indexOf('"qwen-0_5b"'));
-    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~590 MB", 592,/);
+    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,/);
     expect(first).toMatch(/"https:\/\/my-app\.engineer\/download\/ghost-browser\/model\/gb-agent\.task"/);
     expect(first).toMatch(/"chatml"/);
   });
@@ -223,11 +223,23 @@ describe('the trained model is driven the way it was trained', () => {
     expect(main).toMatch(/else -> StudentPrompt\.Obs\("blocked", "refused \$name — this phone does not have it"\)/);
   });
   it('only the trained model takes the student path, with 4096 tokens and greedy decoding', () => {
-    expect(cat).toMatch(/maxTokens = 4096, trained = true/);
+    expect(cat).toMatch(/maxTokens = 1280, trained = true/);
     expect(main).toMatch(/LocalLlm\(this, models\.path\(vm\.selectedModel\), model\.family, model\.maxTokens, greedy = model\.trained,/);
-    expect(main).toMatch(/if \(model\.trained\) reply = runStudent\(brain, text, vm\.currentProfile\.value \?: "default", host\)\n\s+else AgentCore\.run\(host\)/);
+    expect(main).toMatch(/if \(model\.trained\) reply = runStudent\(brain, text, vm\.currentProfile\.value \?: "default", host, model\.maxTokens\)\n\s+else AgentCore\.run\(host\)/);
     expect(llm).toMatch(/setTopK\(1\)\.setTemperature\(0\.0f\)/);
     expect(llm).toMatch(/\.setMaxTokens\(maxTokens\)/);
+  });
+});
+
+describe('the prompt fits the 2048 window the way training fitted it', () => {
+  /* 2026-12-30: the 4096 file crashed the phone while loading; the 2048 file needs the prompt fitted (hub
+     evaluate.fit_messages: oldest observations first, the end of the newest page last). */
+  const sp = fs.readFileSync(path.join(__dirname, '..', 'mobile', 'shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'StudentPrompt.kt'), 'utf8').replace(/\r\n/g, '\n');
+  it('drops the oldest observations first, then cuts the newest block, within a budget tied to the window', () => {
+    expect(sp).toMatch(/if \(rows\.size > 1\) \{ rows = rows\.drop\(1\); continue \}/);
+    expect(sp).toMatch(/fun budgetFor\(maxTokens: Int\): Int = \(maxTokens - 160\) \* 32 \/ 10/);
+    expect(main).toMatch(/brain\.chat\(system, StudentPrompt\.userFitted\(goal, seen, system\.length, budget\)\)/);
+    expect(main).toMatch(/val budget = StudentPrompt\.budgetFor\(maxTokens\)/);
   });
 });
 

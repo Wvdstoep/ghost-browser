@@ -92,6 +92,29 @@ object StudentPrompt {
         return "GOAL: $goal\n\nSEEN SO FAR:\n" + (if (seen.isEmpty()) "- nothing yet" else seen.joinToString("\n"))
     }
 
+    /**
+     * THE PROMPT FITTED TO THE PHONE'S WINDOW, the way the hub fits a training turn (evaluate.fit_messages): the
+     * oldest observations go first, the end of the newest page or list last, so the decision always has the latest
+     * state in front of it. [budgetChars] is for system + user together; see budgetFor.
+     */
+    fun userFitted(goal: String, observed: List<Obs>, systemChars: Int, budgetChars: Int): String {
+        var rows = window(observed)
+        while (true) {
+            val text = userFor(goal, rows)
+            if (systemChars + text.length <= budgetChars) return text
+            if (rows.size > 1) { rows = rows.drop(1); continue }
+            if (rows.isEmpty()) return text.take(maxOf(200, budgetChars - systemChars))
+            val o = rows[0]
+            val bare = userFor(goal, listOf(Obs(o.kind, o.text))).length
+            val room = maxOf(200, budgetChars - systemChars - bare - 1)
+            return userFor(goal, listOf(Obs(o.kind, o.text, o.marks?.take(room), if (o.marks == null) o.content?.take(room) else o.content)))
+        }
+    }
+
+    /** Characters a prompt may take for a model window of [maxTokens]: 160 tokens kept for the answer, ~3.2 characters
+     *  a token (numbered lists and URLs tokenise densely). The replay notebook fits with the same numbers. */
+    fun budgetFor(maxTokens: Int): Int = (maxTokens - 160) * 32 / 10
+
     /** {tool, args} out of the model's answer (student.parseCall), args as raw JSON text. Null when unusable. */
     fun parseCall(reply: String): Pair<String, String>? {
         val obj = AgentCore.firstJsonObject(unthink(reply)) ?: return null

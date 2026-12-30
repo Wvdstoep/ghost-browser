@@ -69,7 +69,8 @@ describe('the hub routes and the phone sender', () => {
     expect(main).toMatch(/LlmCrashReport\.crumb\(this, "\$\{model\.id\}: \$step"\); vm\.log\("· model/);
     expect(main).toMatch(/LlmCrashReport\.idle\(this\)/);
     expect(main).toMatch(/LlmCrashReport\.takeReport\(this\)\?\.let \{ report ->\n\s+vm\.log\("! \$report"\)/);
-    expect(crash).toMatch(/getHistoricalProcessExitReasons\(ctx\.packageName, 0, 5\)/);
+    expect(crash).toMatch(/getHistoricalProcessExitReasons\(ctx\.packageName, 0, 10\)/);
+    expect(crash).toMatch(/recent\.firstOrNull \{ it\.processName == ctx\.packageName \}/);
     expect(crash).toMatch(/ApplicationExitInfo\.REASON_CRASH_NATIVE -> "native crash"/);
   });
 });

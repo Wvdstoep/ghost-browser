@@ -41,15 +41,15 @@ describe('export_task.py tells the converter the model size', () => {
     expect(src).not.toMatch(/"--prefill_seq_lens", str\(prefill\)/);
   });
 
-  it('converts with a 2048 window by default (a 4096 lightweight file crashed the phone on load)', () => {
+  it('converts with a 1280 window by default (larger windows exceed the 2 GB write or crashed the phone)', () => {
     /* 2026-12-30: the phone runs the hub's student prompt (~1,500-3,500 tokens); a 1280 cache cut it off. */
-    expect(src).toMatch(/ap\.add_argument\("--kv", type=int, default=2048/);
-    expect(src).toMatch(/def to_tflite\(merged, work, prefill=2048, kv=2048,/);
+    expect(src).toMatch(/ap\.add_argument\("--kv", type=int, default=1280/);
+    expect(src).toMatch(/def to_tflite\(merged, work, prefill=1280, kv=1280,/);
   });
 
   it('gets past the 2 GB write with lightweight conversion, else falls back to a 2048 window, and says which', () => {
     /* 2026-12-30: kv 4096 failed "Module size is greater than 2GB" (1.98 GB of fp32 weights + mask constants). */
-    expect(src).toMatch(/attempts = \[\(kv, True\), \(2048, False\)\] if kv > 2048 else \[\(kv, False\)\]/);
+    expect(src).toMatch(/attempts = \(\[\(kv, kv > 2048\)\] \+ \[\(1280, False\)\]\) if kv > 1280 else \[\(kv, False\)\]/);
     expect(src).toMatch(/k\["lightweight_conversion"\] = True/);
     expect(src).toMatch(/runpy\.run_module\(mod, run_name="__main__"\)/);
     expect(src).toMatch(/fh\.write\(str\(kv_try\)\)/);

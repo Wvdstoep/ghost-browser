@@ -53,7 +53,9 @@ object LlmCrashReport {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 val am = ctx.getSystemService(ActivityManager::class.java)
-                val e = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5).firstOrNull { it.timestamp >= at - 5_000 }
+                // The APP's own record: WebView helper processes ("isolated not needed") exit too and came first (1.33).
+                val recent = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 10).filter { it.timestamp >= at - 5_000 }
+                val e = recent.firstOrNull { it.processName == ctx.packageName } ?: recent.firstOrNull()
                 if (e != null) {
                     sb.append("Android says: ${reasonName(e.reason)}")
                     if (!e.description.isNullOrBlank()) sb.append(" — ${e.description}")
