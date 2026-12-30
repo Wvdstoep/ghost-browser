@@ -106,7 +106,14 @@ def merge(base, adapter, out):
     return out
 
 
-def to_tflite(merged, work, prefill=1280, kv=1280, quantize="dynamic_int8"):
+def model_size(base):
+    """'Qwen/Qwen2.5-0.5B-Instruct' -> '0.5b' (the converter's --model_size choice); '' when unknown."""
+    import re
+    m = re.search(r"-(\d+(?:\.\d+)?)[bB](?:-|$)", base or "")
+    return (m.group(1) + "b") if m else ""
+
+
+def to_tflite(merged, work, prefill=1280, kv=1280, quantize="dynamic_int8", base="Qwen/Qwen2.5-0.5B-Instruct"):
     """The merged Qwen2.5-0.5B -> a .tflite via the LiteRT/AI-Edge Torch generative Qwen converter.
 
     Invoked as a module so we track whatever the installed version exposes. The flag names below match
@@ -134,6 +141,14 @@ def to_tflite(merged, work, prefill=1280, kv=1280, quantize="dynamic_int8"):
     cmd = [sys.executable, "-m", mod,
            "--checkpoint_path", merged, "--output_path", work, "--output_name_prefix", "gb-agent",
            "--prefill_seq_lens", str(prefill), "--kv_cache_max_len", str(kv), "--quantize", quantize]
+    # The qwen converter builds a 3B model (36 layers) unless told the size; a 0.5B checkpoint then
+    # fails with KeyError 'model.layers.24...'. Pass the size of OUR base when the converter has the flag.
+    size = model_size(base)
+    helptext = subprocess.run([sys.executable, "-m", mod, "--helpfull"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace").stdout
+    if size and "model_size" in helptext:
+        cmd += ["--model_size", size]
+        say(f"model size {size}")
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     sys.stdout.write(r.stdout[-4000:])
     outs = [os.path.join(work, f) for f in os.listdir(work) if f.endswith(".tflite")]
@@ -169,9 +184,45 @@ def borrow_tokenizer(work, ref_url=REF_TASK_URL):
     return dst
 
 
-def bundle(tflite, tokenizer, out_task):
-    """tflite + tokenizer -> one .task via the MediaPipe genai bundler. Qwen chat is ChatML."""
-    from mediapipe.tasks.python.genai import bundler
+def bundle_from_ref(tflite, ref, out_task):
+    """The same .task without the bundler: the reference .task is a zip of TF_LITE_PREFILL_DECODE,
+    TOKENIZER_MODEL and METADATA. Copy it entry by entry (same order, same compression) and put OUR
+    tflite in place of its graph. Its tokenizer and metadata (ChatML start/stop tokens) are the ones a
+    Qwen2.5-0.5B with a 1280 kv cache needs, which is what we convert."""
+    os.makedirs(os.path.dirname(os.path.abspath(out_task)), exist_ok=True)
+    tmp = out_task + ".part"
+    with zipfile.ZipFile(ref) as src:
+        names = src.namelist()
+        if "TF_LITE_PREFILL_DECODE" not in names:
+            raise SystemExit(f"the reference .task has no TF_LITE_PREFILL_DECODE; entries: {names}")
+        with zipfile.ZipFile(tmp, "w") as dst:
+            for info in src.infolist():
+                entry = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                entry.compress_type = info.compress_type
+                entry.external_attr = info.external_attr
+                with dst.open(entry, "w", force_zip64=True) as out:
+                    if info.filename == "TF_LITE_PREFILL_DECODE":
+                        with open(tflite, "rb") as fh:
+                            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                                out.write(chunk)
+                    else:
+                        out.write(src.read(info.filename))
+    os.replace(tmp, out_task)
+    say(f".task built from the reference zip with our graph: {os.path.getsize(out_task) / 1e6:.0f} MB")
+    return out_task
+
+
+def bundle(tflite, tokenizer, out_task, ref=None):
+    """tflite + tokenizer -> one .task via the MediaPipe genai bundler. Qwen chat is ChatML.
+    Newer mediapipe wheels ship without mediapipe.tasks.python.genai (first Colab run, 2026-12-30);
+    then the reference .task is rebuilt around our graph instead."""
+    try:
+        from mediapipe.tasks.python.genai import bundler
+    except ImportError:
+        if not ref:
+            raise
+        say("mediapipe has no genai bundler here; building the .task from the reference zip")
+        return bundle_from_ref(tflite, ref, out_task)
     os.makedirs(os.path.dirname(os.path.abspath(out_task)), exist_ok=True)
     cfg = bundler.BundleConfig(
         tflite_model=tflite,
@@ -218,9 +269,9 @@ def main():
     started = time.time()
     adapter = fetch_adapter(args.adapter, args.hub, args.token, work)
     merged = merge(args.base, adapter, os.path.join(work, "merged"))
-    tflite = to_tflite(merged, work, args.prefill, args.kv, args.quantize)
+    tflite = to_tflite(merged, work, args.prefill, args.kv, args.quantize, args.base)
     tokenizer = borrow_tokenizer(work, args.ref_task_url)
-    bundle(tflite, tokenizer, out_task)
+    bundle(tflite, tokenizer, out_task, os.path.join(work, "ref.task"))
     digest = sha256_of(out_task)
     say(f"sha256 {digest} in {time.time() - started:.0f}s")
     print(json.dumps({"task": out_task, "sha256": digest, "size": os.path.getsize(out_task)}))

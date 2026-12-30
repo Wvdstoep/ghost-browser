@@ -1,0 +1,35 @@
+import { describe, it, expect } from 'vitest';
+const fs = require('fs');
+const path = require('path');
+
+/*
+ * The first real run of export_task.py on Colab (2026-12-30) merged the adapter fine and then died
+ * in the litert qwen converter with KeyError 'model.layers.24.input_layernorm.weight': the converter
+ * builds the 3B model (36 layers) unless it is told the size, and our base is the 0.5B (24 layers).
+ */
+describe('export_task.py tells the converter the model size', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'training', 'export_task.py'), 'utf8');
+
+  it('derives the size from the base model name', () => {
+    expect(src).toMatch(/def model_size\(base\):/);
+    expect(src).toMatch(/return \(m\.group\(1\) \+ "b"\) if m else ""/);
+  });
+
+  it('passes --model_size when the installed converter has that flag', () => {
+    expect(src).toMatch(/"--helpfull"/);
+    expect(src).toMatch(/if size and "model_size" in helptext:\n\s+cmd \+= \["--model_size", size\]/);
+  });
+
+  it('hands the base name from the command line to the converter step', () => {
+    expect(src).toMatch(/to_tflite\(merged, work, args\.prefill, args\.kv, args\.quantize, args\.base\)/);
+  });
+
+  it('builds the .task from the reference zip when mediapipe has no genai bundler', () => {
+    /* Second Colab run: tflite written (513 MB), then ModuleNotFoundError mediapipe.tasks.python.genai. */
+    expect(src).toMatch(/except ImportError:[\s\S]{0,200}return bundle_from_ref\(tflite, ref, out_task\)/);
+    expect(src).toMatch(/if info\.filename == "TF_LITE_PREFILL_DECODE":/);
+    expect(src).toMatch(/entry\.compress_type = info\.compress_type/);
+    expect(src).toMatch(/os\.replace\(tmp, out_task\)/);
+    expect(src).toMatch(/bundle\(tflite, tokenizer, out_task, os\.path\.join\(work, "ref\.task"\)\)/);
+  });
+});
