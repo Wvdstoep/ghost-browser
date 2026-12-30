@@ -149,7 +149,7 @@ def model_size(base):
     return (m.group(1) + "b") if m else ""
 
 
-def to_tflite(merged, work, prefill=4096, kv=4096, quantize="dynamic_int8", base="Qwen/Qwen2.5-0.5B-Instruct"):
+def to_tflite(merged, work, prefill=2048, kv=2048, quantize="dynamic_int8", base="Qwen/Qwen2.5-0.5B-Instruct"):
     """The merged Qwen2.5-0.5B -> a .tflite via the LiteRT/AI-Edge Torch generative Qwen converter.
 
     Invoked as a module so we track whatever the installed version exposes. The flag names below match
@@ -184,9 +184,9 @@ def to_tflite(merged, work, prefill=4096, kv=4096, quantize="dynamic_int8", base
     # time); the qwen script has no flag for it, so LIGHTWEIGHT_RUNNER switches it on. If that fails, a 2048 window
     # still fits the normal path. The window that was produced is written to <work>/kv.txt: the phone's token limit
     # must match the file's cache.
-    attempts = [(kv, True)] if kv > 1280 else [(kv, False)]
-    if kv > 2048:
-        attempts.append((2048, False))
+    # 2026-12-30: the 4096 lightweight file converted but CRASHED THE PHONE while loading (MediaPipe 0.10.24), so
+    # lightweight is only tried above 2048, and 2048 on the normal path is the default (it loads like the 1280 file).
+    attempts = [(kv, True), (2048, False)] if kv > 2048 else [(kv, False)]
     runner = os.path.join(work, "lightweight_runner.py")
     with open(runner, "w", encoding="utf-8") as fh:
         fh.write(LIGHTWEIGHT_RUNNER)
@@ -319,8 +319,8 @@ def main():
     ap.add_argument("--token", default=os.environ.get("GB_TOKEN", ""))
     ap.add_argument("--work", default=os.path.abspath("gb-task-work"), help="scratch: merged model, tflite, ref tokenizer")
     ap.add_argument("--out", default="", help="the .task to write (default <work>/gb-agent.task)")
-    ap.add_argument("--prefill", type=int, default=4096)
-    ap.add_argument("--kv", type=int, default=4096, help="KV cache = the context the phone gets; 4096 = the training window")
+    ap.add_argument("--prefill", type=int, default=2048)
+    ap.add_argument("--kv", type=int, default=2048, help="KV cache = the context the phone gets; 2048 loads on the phone (a 4096 lightweight file crashed it)")
     ap.add_argument("--quantize", default="dynamic_int8", choices=["none", "fp16", "dynamic_int8"])
     ap.add_argument("--ref-task-url", default=REF_TASK_URL)
     args = ap.parse_args()
