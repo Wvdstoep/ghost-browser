@@ -8,8 +8,9 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession.LlmInfe
 
 /** On-device brain: runs a small LLM on the phone via MediaPipe LLM Inference — no key, no network.
  *  [family] picks the chat template ("chatml" for Qwen and most open models, "gemma" for Gemma).
- *  [maxTokens] is prompt + answer and must fit the model's KV cache: 2048 for the trained gb-agent (a 4096 file
- *  converted the lightweight way crashed the phone while loading), 1024 for the stock 1280-cache files.
+ *  [maxTokens] is prompt + answer and must stay BELOW the file's KV cache: MediaPipe aborts (SIGABRT, no exception)
+ *  while loading when it equals it (1280 on a 1280 file in app 1.34, 4096 on a 4096 file in 1.32). 1024 on the
+ *  1280-cache files, trained or stock.
  *  [greedy] decodes with top-k 1, the way the trained model was judged: MediaPipe's default samples (top-k 40,
  *  temperature 0.8), and for a model whose whole answer is one tool call a sampled token can derail the step. */
 class LocalLlm(
