@@ -243,3 +243,13 @@ describe('the prompt fits the 2048 window the way training fitted it', () => {
   });
 });
 
+describe('a replaced model never meets the old weight cache', () => {
+  /* 2026-12-30, apps 1.32-1.36: "Cannot reserve space in a cache that isn't building". The engine finds its cache by the
+     model's file name, so every re-downloaded model crashed the app while loading. Behaviour: ModelCacheTest.kt. */
+  const llm = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'LocalLlm.kt');
+  it('the cache is checked before the engine is created', () => {
+    const at = llm.indexOf('ModelCache.prepare(java.io.File(modelPath), listOf(ctx.cacheDir))');
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(llm.indexOf('LlmInference.createFromOptions('));
+  });
+});

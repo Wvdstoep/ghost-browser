@@ -212,7 +212,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             b.root.post {
                 try {
                     android.app.AlertDialog.Builder(this).setTitle("Ghost Browser stopped last time")
-                        .setMessage(report + "\n\nPlease send a screenshot of this.").setPositiveButton("OK", null).show()
+                        .setMessage(report.lines().take(3).joinToString("\n") + "\n\nThe full report was sent to your Ghost Browser hub.").setPositiveButton("OK", null).show()
                 } catch (e: Exception) {}
             }
         }

@@ -81,7 +81,9 @@ object LlmCrashReport {
             val lines = p.inputStream.bufferedReader().readLines()
             p.destroy()
             val keep = Regex("(?i)( F/| E/|abort|check failed|mediapipe|tflite|xnnpack|llm|genai|libc|DEBUG|fatal|signal 6)")
-            val hits = lines.filter { keep.containsMatchIn(it) }.takeLast(60)
+            // Android's own dump (F/DEBUG, crash_dump) is ~60 lines and pushed the engine's reason out in 1.36; the
+            // crashed thread is decoded above, so only what the app and the engine wrote themselves is kept.
+            val hits = lines.filter { keep.containsMatchIn(it) && !it.contains("/DEBUG") && !it.contains("crash_dump") }.takeLast(60)
             if (hits.isNotEmpty()) sb.append("\nSystem log of the crashed run:\n").append(hits.joinToString("\n"))
         } catch (x: Exception) { sb.append("\n(system log unreadable: ${x.message})") }
         return sb.toString()
@@ -89,7 +91,7 @@ object LlmCrashReport {
 }
 
 /** A minimal reader for Android's tombstone protobuf (system/core/debuggerd/proto/tombstone.proto): the crashing
- *  tid (field 6), the abort message (14), and that thread's name and backtrace (map 16 -> Thread{2 name, 5 frames},
+ *  tid (field 6), the abort message (14), and that thread's name and backtrace (map 16 -> Thread{2 name, 4 current_backtrace; 5 is raw memory},
  *  BacktraceFrame{4 function_name, 5 function_offset, 6 file_name}). Null when the bytes are not a tombstone. */
 internal object Tombstone {
     private class R(val b: ByteArray, var i: Int = 0, val end: Int = b.size) {
@@ -119,7 +121,7 @@ internal object Tombstone {
         while (tr.more()) {
             val k = tr.varint(); val f = (k shr 3).toInt(); val wt = (k and 7).toInt()
             if (f == 2 && wt == 2) name = String(tr.bytes())
-            else if (f == 5 && wt == 2) { val fr = R(tr.bytes()); var fn = ""; var off = 0L; var file = ""
+            else if (f == 4 && wt == 2) { val fr = R(tr.bytes()); var fn = ""; var off = 0L; var file = ""
                 while (fr.more()) { val kk = fr.varint(); val ff = (kk shr 3).toInt(); val ww = (kk and 7).toInt()
                     when { ff == 4 && ww == 2 -> fn = String(fr.bytes()); ff == 5 && ww == 0 -> off = fr.varint(); ff == 6 && ww == 2 -> file = String(fr.bytes()); else -> fr.skip(ww) } }
                 frames.add("  ${file.substringAfterLast('/')}  ${fn.ifBlank { "?" }}${if (off > 0) "+$off" else ""}") }

@@ -74,6 +74,8 @@ describe('the hub routes and the phone sender', () => {
     expect(crash).toMatch(/f == 14 && wt == 2 -> abortMsg = String\(r\.bytes\(\)\)/);
     expect(crash).toMatch(/exec\(arrayOf\("logcat", "-d", "-v", "time", "-t", "3000"\)\)/);
     expect(crash).toMatch(/check failed\|mediapipe\|tflite/);
+    expect(crash).toMatch(/!it\.contains\("\/DEBUG"\)/);
+    expect(crash).toMatch(/f == 4 && wt == 2\) \{ val fr/);
     expect(crash).toMatch(/getHistoricalProcessExitReasons\(ctx\.packageName, 0, 10\)/);
     expect(crash).toMatch(/recent\.firstOrNull \{ it\.processName == ctx\.packageName \}/);
     expect(crash).toMatch(/ApplicationExitInfo\.REASON_CRASH_NATIVE -> "native crash"/);

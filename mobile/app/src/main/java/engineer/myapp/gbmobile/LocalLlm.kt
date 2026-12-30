@@ -8,9 +8,7 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession.LlmInfe
 
 /** On-device brain: runs a small LLM on the phone via MediaPipe LLM Inference — no key, no network.
  *  [family] picks the chat template ("chatml" for Qwen and most open models, "gemma" for Gemma).
- *  [maxTokens] is prompt + answer and must stay BELOW the file's KV cache: MediaPipe aborts (SIGABRT, no exception)
- *  while loading when it equals it (1280 on a 1280 file in app 1.34, 4096 on a 4096 file in 1.32). 1024 on the
- *  1280-cache files, trained or stock.
+ *  [maxTokens] is prompt + answer and must fit the file's KV cache (1280 for today's files).
  *  [greedy] decodes with top-k 1, the way the trained model was judged: MediaPipe's default samples (top-k 40,
  *  temperature 0.8), and for a model whose whole answer is one tool call a sampled token can derail the step. */
 class LocalLlm(
@@ -26,6 +24,9 @@ class LocalLlm(
 
     private fun ensure(): LlmInference {
         engine?.let { return it }
+        // A cache left by an earlier download of this model aborts the whole app while loading (ModelCache).
+        val stale = ModelCache.prepare(java.io.File(modelPath), listOf(ctx.cacheDir))
+        if (stale > 0) trace("removed $stale stale weight cache file(s)")
         trace("loading the model (maxTokens=$maxTokens, ${java.io.File(modelPath).length() / 1_000_000} MB)")
         val opts = LlmInferenceOptions.builder()
             .setModelPath(modelPath)

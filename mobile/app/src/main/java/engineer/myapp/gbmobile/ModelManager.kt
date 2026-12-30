@@ -10,8 +10,7 @@ import java.net.URL
  *  Defaults are UNGATED (Apache-2.0) so they download with no token; Gemma stays available for anyone
  *  who supplies a free Hugging Face token after accepting Google's licence. */
 object ModelCatalog {
-    /** [maxTokens]: prompt + answer the file's KV cache holds (MUST stay below the file's cache: 1.34 asked 1280 of a 1280-cache file and MediaPipe aborted while loading, as 1.32 did
-     *  asking 4096 of a 4096 file; 1024 on a 1280 cache is what the stock files and 1.31 ran fine). [trained]: it speaks
+    /** [maxTokens]: prompt + answer the file's KV cache holds (the trained file holds 1280). [trained]: it speaks
      *  the hub's student protocol (StudentPrompt), not AgentCore's. */
     data class Model(val id: String, val label: String, val sizeMb: Int, val url: String, val note: String, val family: String = "chatml", val gated: Boolean = false,
                      val maxTokens: Int = 1024, val trained: Boolean = false)
