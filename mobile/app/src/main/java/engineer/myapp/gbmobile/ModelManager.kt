@@ -19,7 +19,7 @@ object ModelCatalog {
             "gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,
             "https://my-app.engineer/download/ghost-browser/model/gb-agent.task",
             "The agent brain, trained on real Ghost Browser sessions. The best pick for running the agent on your phone. No login needed.", "chatml",
-            maxTokens = 1024, trained = true
+            maxTokens = 1280, trained = true
         ),
         Model(
             "qwen-0_5b", "Qwen 2.5 · 0.5B — fast · no token · ~550 MB", 547,

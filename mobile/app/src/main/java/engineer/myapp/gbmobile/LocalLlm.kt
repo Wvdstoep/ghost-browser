@@ -38,11 +38,18 @@ class LocalLlm(
         return e
     }
 
-    override fun chat(system: String, user: String): String {
-        val prompt = if (family == "gemma")
+    /** Whether this prompt leaves [ANSWER_ROOM] tokens for the answer, by the engine's own count (Polish text takes far more
+     *  tokens per character than English, so a character estimate alone overflows). */
+    fun fits(system: String, user: String): Boolean = ensure().sizeInTokens(promptOf(system, user)) <= maxTokens - ANSWER_ROOM
+
+    private fun promptOf(system: String, user: String): String =
+        if (family == "gemma")
             "<start_of_turn>user\n" + system + "\n\n" + user + "<end_of_turn>\n<start_of_turn>model\n"
         else  // ChatML (Qwen etc.)
             "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n"
+
+    override fun chat(system: String, user: String): String {
+        val prompt = promptOf(system, user)
         return try {
             val e = ensure()
             if (!greedy) { trace("generating (prompt ${prompt.length} chars)"); e.generateResponse(prompt) ?: "" }
@@ -57,6 +64,8 @@ class LocalLlm(
             }
         } catch (e: Exception) { throw RuntimeException("on-device model error: " + e.message) }
     }
+
+    companion object { const val ANSWER_ROOM = 160 }
 
     fun close() { try { engine?.close() } catch (e: Exception) {}; engine = null }
 }

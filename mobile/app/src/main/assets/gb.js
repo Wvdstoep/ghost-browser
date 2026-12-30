@@ -253,6 +253,38 @@
       }
       return out;
     },
+    /* Google's results, phone page included (2026-12-30: the phone reported "0 result(s)" for every search). The desktop
+     * page titles a result with <h3>, the mobile page with role=heading; the link is often Google's opaque /goto
+     * wrapper, returned as `via` for the app to resolve, with the site Google prints under the title as `site`.
+     * Same rules as the hub's src/sites/google.js. */
+    google: function () {
+      var out = [], seen = {}, txt = function (n) { return String((n && (n.innerText || n.textContent)) || ''); };
+      var isG = function (h) { return /^https?:\/\/([a-z0-9-]+\.)*google\.[a-z.]+\//i.test(h); };
+      var unwrap = function (href, depth) {
+        try {
+          var u = new URL(href, location.origin);
+          if (/^\/url$/.test(u.pathname) && isG(u.href)) { var r = u.searchParams.get('q') || u.searchParams.get('url'); if (r && depth < 3) return unwrap(r, depth + 1); }
+          if (/^\/goto$/.test(u.pathname) && u.searchParams.get('url')) return { via: u.href };
+          if (!/^https?:$/.test(u.protocol) || isG(u.href)) return null;
+          return { url: u.href };
+        } catch (e) { return null; }
+      };
+      document.querySelectorAll('a[href] h3, a[href] [role=heading]').forEach(function (h) {
+        try {
+          var a = h.closest('a[href]'), link = unwrap(a.getAttribute('href') || '', 0); if (!link) return;
+          var key = link.url || link.via; if (seen[key]) return;
+          var title = txt(h).replace(/\s+/g, ' ').trim(); if (!title) return; seen[key] = 1;
+          var at = txt(a).replace(/\s+/g, ' ').trim(), m = at.match(/https?:\/\/[^\s\u203a]+/), site = m ? m[0] : '';
+          var source = at.replace(title, '').split(/https?:\/\//)[0].trim().slice(0, 60), sn = '';
+          for (var b = a.parentElement, i = 0; i < 4 && b; i++, b = b.parentElement) {
+            var t = txt(b).replace(/\s+/g, ' ').replace(at, '').replace(title, '').replace(/^\s*Web results\s*/i, '').trim();
+            if (t.length > sn.length) sn = t; if (sn.length > 60) break;
+          }
+          out.push({ title: title, url: link.url || '', via: link.via || '', site: site, source: source, snippet: sn.slice(0, 160) });
+        } catch (e) {}
+      });
+      return { results: out.slice(0, 10), consent: !out.length && (/consent\.google/i.test(location.href) || /before you continue|voordat je verdergaat|zanim przejdziesz/i.test(txt(document.body).slice(0, 3000))) };
+    },
     info: function () { return { url: location.href, title: document.title, ready: document.readyState }; }
   };
 })();

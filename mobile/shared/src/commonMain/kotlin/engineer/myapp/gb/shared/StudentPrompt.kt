@@ -111,9 +111,9 @@ object StudentPrompt {
         }
     }
 
-    /** Characters a prompt may take for a model window of [maxTokens]: 160 tokens kept for the answer, ~3.2 characters
-     *  a token (numbered lists and URLs tokenise densely). The replay notebook fits with the same numbers. */
-    fun budgetFor(maxTokens: Int): Int = (maxTokens - 160) * 32 / 10
+    /** Characters a prompt may take for a model window of [maxTokens]: 160 tokens kept for the answer, 4 characters a
+     *  token as the ceiling. The app then shrinks it until the engine's own token count fits (LocalLlm.fits). */
+    fun budgetFor(maxTokens: Int): Int = (maxTokens - 160) * 4
 
     /** {tool, args} out of the model's answer (student.parseCall), args as raw JSON text. Null when unusable. */
     fun parseCall(reply: String): Pair<String, String>? {
@@ -129,6 +129,36 @@ object StudentPrompt {
         if (!s.contains("<think>")) return s
         val out = s.replace(Regex("<think>[\\s\\S]*?</think>\\s*"), "")
         return if (out.contains("<think>")) "" else out
+    }
+
+    /** One search result as the model sees it. */
+    data class Hit(val title: String, val url: String, val source: String, val snippet: String)
+
+    /** google(query), worded as agent.js words it: the one-line summary and the numbered results. */
+    fun googleObs(q: String, hits: List<Hit>): Obs {
+        if (hits.isEmpty()) return Obs("read", "google \"$q\" — 0 result(s)", content = "Nothing came back for \"$q\". Try different words, or fewer of them.")
+        val list = hits.mapIndexed { i, x -> "[${i + 1}] ${x.title}" + (if (x.source.isNotBlank()) "  (${x.source})" else "") + "\n    ${x.url}\n    ${x.snippet}" }.joinToString("\n\n")
+        return Obs("read", "google \"$q\" — ${hits.size} result(s)", content = "${hits.size} result(s) for \"$q\":\n\n$list")
+    }
+
+    /** The same call again right after itself changes nothing, and a greedy model never leaves such a loop by itself
+     *  (2026-12-30: one search repeated 24 times). Scrolling and going back are meant to be repeated. */
+    const val MAX_REPEATS = 3
+    class Repeats {
+        private var last = ""; private var n = 0
+        /** 0 the first time, then how many times in a row it has been repeated. */
+        fun say(tool: String, args: String): Int {
+            val call = "$tool $args"
+            n = if (call == last && tool !in setOf("scroll", "back", "press_key")) n + 1 else 0
+            last = call
+            return n
+        }
+    }
+
+    /** What was found before stopping, for the person: the last thing that was read, else the last steps. */
+    fun soFar(seen: List<Obs>): String {
+        val read = seen.lastOrNull { it.kind == "read" && !it.content.isNullOrBlank() && !it.text.endsWith("— 0 result(s)") }
+        return if (read != null) "The last thing I read:\n${read.content!!.take(1200)}" else "I found nothing I can report."
     }
 
     /** What the read tool hands the model (resight.contentFor). */

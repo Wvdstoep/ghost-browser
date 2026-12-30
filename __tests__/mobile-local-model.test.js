@@ -223,7 +223,7 @@ describe('the trained model is driven the way it was trained', () => {
     expect(main).toMatch(/else -> StudentPrompt\.Obs\("blocked", "refused \$name — this phone does not have it"\)/);
   });
   it('only the trained model takes the student path, with 4096 tokens and greedy decoding', () => {
-    expect(cat).toMatch(/maxTokens = 1024, trained = true/);
+    expect(cat).toMatch(/maxTokens = 1280, trained = true/);
     expect(main).toMatch(/LocalLlm\(this, models\.path\(vm\.selectedModel\), model\.family, model\.maxTokens, greedy = model\.trained,/);
     expect(main).toMatch(/if \(model\.trained\) reply = runStudent\(brain, text, vm\.currentProfile\.value \?: "default", host, model\.maxTokens\)\n\s+else AgentCore\.run\(host\)/);
     expect(llm).toMatch(/setTopK\(1\)\.setTemperature\(0\.0f\)/);
@@ -237,8 +237,9 @@ describe('the prompt fits the 2048 window the way training fitted it', () => {
   const sp = fs.readFileSync(path.join(__dirname, '..', 'mobile', 'shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'StudentPrompt.kt'), 'utf8').replace(/\r\n/g, '\n');
   it('drops the oldest observations first, then cuts the newest block, within a budget tied to the window', () => {
     expect(sp).toMatch(/if \(rows\.size > 1\) \{ rows = rows\.drop\(1\); continue \}/);
-    expect(sp).toMatch(/fun budgetFor\(maxTokens: Int\): Int = \(maxTokens - 160\) \* 32 \/ 10/);
-    expect(main).toMatch(/brain\.chat\(system, StudentPrompt\.userFitted\(goal, seen, system\.length, budget\)\)/);
+    expect(sp).toMatch(/fun budgetFor\(maxTokens: Int\): Int = \(maxTokens - 160\) \* 4/);
+    expect(main).toMatch(/brain\.chat\(system, fitted\(seen\)\)/);
+    expect(main).toMatch(/brain\.fits\(system, user\)\) return user/);
     expect(main).toMatch(/val budget = StudentPrompt\.budgetFor\(maxTokens\)/);
   });
 });

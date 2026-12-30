@@ -2108,19 +2108,31 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun runStudent(brain: LocalLlm, goal: String, site: String, host: AgentHost, maxTokens: Int): String {
         val system = StudentPrompt.systemFor("general", site)
         val budget = StudentPrompt.budgetFor(maxTokens)
+        fun fitted(seen: List<StudentPrompt.Obs>): String {
+            var b = budget
+            while (true) {
+                val user = StudentPrompt.userFitted(goal, seen, system.length, b)
+                if (b <= system.length + 400 || brain.fits(system, user)) return user
+                b = b * 85 / 100
+            }
+        }
         val seen = mutableListOf<StudentPrompt.Obs>()
+        val repeats = StudentPrompt.Repeats()
         repeat(StudentPrompt.MAX_TURNS) {
-            val answer = brain.chat(system, StudentPrompt.userFitted(goal, seen, system.length, budget))
+            val answer = brain.chat(system, fitted(seen))
             val call = StudentPrompt.parseCall(answer) ?: return answer.trim().ifBlank { "(no answer from the on-device model)" }
             val (name, argsJson) = call
             val a = try { JSONObject(argsJson) } catch (e: Exception) { JSONObject() }
             if (name == "finish") return a.optString("summary").ifBlank { "(finished without a summary)" }
             host.pushToolCall(name, argsJson)
-            val obs = try { studentTool(name, a) } catch (e: Exception) { StudentPrompt.Obs("blocked", "$name failed: ${e.message}".take(300)) }
+            val again = repeats.say(name, a.toString())
+            if (again >= StudentPrompt.MAX_REPEATS) return "I kept repeating the same step ($name) without getting further, so I stopped.\n\n" + StudentPrompt.soFar(seen)
+            val obs = if (again > 0) StudentPrompt.Obs("blocked", "$name again with the same arguments: it gives the same result as before. Do something else.")
+                else try { studentTool(name, a) } catch (e: Exception) { StudentPrompt.Obs("blocked", "$name failed: ${e.message}".take(300)) }
             host.pushToolResult(name, (obs?.let { o -> o.text + (o.marks ?: o.content)?.let { "\n" + it }.orEmpty() } ?: "done").take(400))
             if (obs != null) seen.add(obs)
         }
-        return "(stopped after ${StudentPrompt.MAX_TURNS} steps — ask me to continue)"
+        return "I stopped after ${StudentPrompt.MAX_TURNS} steps without finishing.\n\n" + StudentPrompt.soFar(seen)
     }
 
     /** A JS string result (evaluateJavascript hands back JSON) as plain text. */
@@ -2153,22 +2165,31 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun studentGoogle(q: String): StudentPrompt.Obs {
         navigate("https://www.google.com/search?hl=en&num=10&q=" + java.net.URLEncoder.encode(q, "UTF-8"))
         waitSettle(6000)
-        val raw = jsText(evalGb("(function(){var out=[];document.querySelectorAll('a h3').forEach(function(h){var a=h.closest('a');" +
-            "if(!a||!a.href)return;var box=a.closest('div.g,div.MjjYud,div[data-hveid]')||a.parentElement;var t=box?(box.innerText||''):'';" +
-            "var sn=t.replace(h.innerText,'').replace(/\\s+/g,' ').trim().slice(0,240);var src='';try{src=new URL(a.href).hostname.replace(/^www\\./,'')}catch(e){}" +
-            "out.push({title:h.innerText.trim(),url:a.href,snippet:sn,source:src})});" +
-            "return JSON.stringify({results:out.slice(0,10),consent:/consent\\.google|before you continue/i.test(location.href+' '+document.title)})})()"))
-        val j = try { JSONObject(raw) } catch (e: Exception) { JSONObject() }
+        val j = try { JSONObject(evalGb("window.__gb.google()")) } catch (e: Exception) { JSONObject() }
         if (j.optBoolean("consent")) return StudentPrompt.Obs("read", "google \"$q\" — SEARCH DID NOT RUN: Google asked for consent", content = "Google showed its consent page; the search did not run.")
         val rs = j.optJSONArray("results") ?: JSONArray()
-        if (rs.length() == 0) return StudentPrompt.Obs("read", "google \"$q\" — 0 result(s)", content = "Nothing came back for \"$q\". Try different words, or fewer of them.")
-        val list = (0 until rs.length()).mapNotNull { rs.optJSONObject(it) }.mapIndexed { i, x ->
-            "[${i + 1}] ${x.optString("title")}" + (if (x.optString("source").isNotBlank()) "  (${x.optString("source")})" else "") +
-                "\n    ${x.optString("url")}\n    ${x.optString("snippet")}"
-        }.joinToString("\n\n")
-        return StudentPrompt.Obs("read", "google \"$q\" — ${rs.length()} result(s)", content = "${rs.length()} result(s) for \"$q\":\n\n$list" +
-            "\n\nUse dig on the ones worth reading properly — pass the address EXACTLY as listed here, never one you compose. A snippet is Google's summary, not the page.")
+        val hits = (0 until rs.length()).mapNotNull { rs.optJSONObject(it) }.take(5)
+        // The opaque links are followed off the page, all at once; one that does not answer keeps the site Google prints.
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(5)
+        val urls = try {
+            hits.map { x -> pool.submit(java.util.concurrent.Callable { x.optString("url").ifBlank { resolveGoogle(x.optString("via")) }.ifBlank { x.optString("site") } }) }
+                .map { try { it.get(8, TimeUnit.SECONDS) } catch (e: Exception) { "" } }
+        } finally { pool.shutdownNow() }
+        val found = hits.mapIndexed { i, x -> StudentPrompt.Hit(x.optString("title"), urls[i].ifBlank { x.optString("site") }, x.optString("source"), x.optString("snippet")) }.filter { it.url.isNotBlank() }
+        return StudentPrompt.googleObs(q, found)
     }
+
+    /** Where Google's /goto wrapper leads: its 302 names the page, but only with the search page as referer and the cookies. */
+    private fun resolveGoogle(via: String): String = try {
+        val c = java.net.URL(via).openConnection() as java.net.HttpURLConnection
+        c.instanceFollowRedirects = false; c.connectTimeout = 5000; c.readTimeout = 5000
+        c.setRequestProperty("Referer", "https://www.google.com/"); c.setRequestProperty("User-Agent", studentUa)
+        cookiesFor("https://www.google.com/").let { if (it.isNotBlank()) c.setRequestProperty("Cookie", it) }
+        val to = if (c.responseCode in 300..399) c.getHeaderField("Location").orEmpty() else ""
+        c.disconnect()
+        if (to.startsWith("http") && !Regex("^https?://([a-z0-9-]+\\.)*google\\.", RegexOption.IGNORE_CASE).containsMatchIn(to)) to else ""
+    } catch (e: Exception) { "" }
+    private val studentUa: String by lazy { jsText(evalGb("navigator.userAgent")) }
 
     /** One trained tool on this phone. Null = the hub journals nothing the model sees for it (not in traceset.OBSERVE). */
     private fun studentTool(name: String, a: JSONObject): StudentPrompt.Obs? = when (name) {
