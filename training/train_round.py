@@ -666,6 +666,123 @@ def stratified(lines, budget, seed=None, index_share=0.0, index_repeat_cap=3, no
     return [json.loads(lines[j]) for j in picked]
 
 
+# ── THE TWO SKILLS A WHOLE JOB HANGS ON, AND THE PHONE'S OWN PROMPT ─────────────────────────────────
+#
+# 2026-12-30, the first trained model on a real phone: it searched Google correctly, and with five good results in
+# front of it asked for the same search again; given a page that listed the answer it never reported. The set explains
+# it. The teacher never repeated a search that had results, but that moment is ~370 of 18,959 turns and `finish` 580 (3%).
+# So a share of every round is reserved for: a turn right after search results, a `finish`, and the Maps/prospect jobs.
+JOB_ROLES = ("google.maps", "google.prospect")
+JOB_KINDS = ("after-results", "finish", "maps-jobs")
+_LAST_SEEN = re.compile(r"^- (?:read|open|look|click|scroll|note|blocked): .*$", re.M)
+
+
+def job_kind(row):
+    """Which of the starved skills this turn teaches, or ''. Works on a parsed row."""
+    try:
+        tool = json.loads(row["messages"][2]["content"]).get("tool", "")
+        user = row["messages"][1]["content"]
+    except Exception:
+        return ""
+    if tool == "finish":
+        return "finish"
+    seen = _LAST_SEEN.findall(user.split("SEEN SO FAR:\n", 1)[-1])
+    last = seen[-1] if seen else ""
+    # `google "x" — 7 result(s)`: results in front of it. Another search there is only an example when the words differ.
+    if last.startswith('- read: google "') and "result(s)" in last and "— 0 result" not in last:
+        return "after-results"
+    if (row.get("meta") or {}).get("role") in JOB_ROLES and tool in PHONE_TOOLS:
+        return "maps-jobs"
+    return ""
+
+
+def job_turns(rows, want, seed, repeat_cap=2):
+    """`want` turns split evenly over the three kinds, each turn at most `repeat_cap` times. A kind that runs out gives
+    its room to the others, so the share holds; a tiny pool never becomes one turn shown ten times."""
+    rnd = random.Random((seed ^ 0x2B) & 0x7fffffff)
+    pools = {k: [] for k in JOB_KINDS}
+    for r in rows:
+        k = job_kind(r)
+        if k:
+            pools[k].append(r)
+    supply = {}
+    for k, v in pools.items():
+        rnd.shuffle(v)
+        supply[k] = v * repeat_cap
+    out, counts = [], {k: 0 for k in JOB_KINDS}
+    while len(out) < want:
+        moved = False
+        for k in JOB_KINDS:
+            if len(out) < want and counts[k] < len(supply[k]):
+                out.append(supply[k][counts[k]])
+                counts[k] += 1
+                moved = True
+        if not moved:
+            break
+    return out, counts
+
+
+# The phone's tools, word for word mobile/shared StudentPrompt.CATALOGUE (a test compares the two).
+PHONE_CATALOGUE = (
+    "look() — The CONTROLS on this page",
+    "read() — The WORDS on this page",
+    "click_text(text) — Click a control by the words ON it, when look() did not list it",
+    "run_script(script) — Run JavaScript IN THIS PAGE / BROWSER CONSOLE and get its value back as DATA",
+    "press_key(key) — Press one key",
+    "wait_for(text, gone?, seconds?) — Wait until some TEXT appears on the page",
+    "open(url) — Go to a web address",
+    "click(index, why?) — Click a numbered element",
+    "type(index, text, submit?) — Type into a numbered field",
+    "scroll(direction?, amount?) — Scroll down to make the feed load more",
+    "back() — Go back to the previous page",
+    "current_url() — Report the URL (and title) of the page you are on right now",
+    "google(query, recentDays?) — Search Google and get the results as a list",
+    "dig(url) — Open one result and read what it actually says",
+    "note(text) — Tell the person watching what you are thinking or why you are stuck",
+    "finish(summary) — The job is done or cannot go further. Say what you found and what you would do next",
+)
+PHONE_TOOLS = {c.split("(")[0] for c in PHONE_CATALOGUE}
+
+
+def as_phone(row):
+    """The same turn under the system prompt the phone sends: role general, its 16 tools, no playbook. None when the
+    answer is a tool the phone does not have - it must never be taught to call one it was not offered."""
+    try:
+        if json.loads(row["messages"][2]["content"]).get("tool") not in PHONE_TOOLS:
+            return None
+    except Exception:
+        return None
+    m = re.search(r" in the (\S+) profile\.", row["messages"][0]["content"].split("\n", 1)[0])
+    system = "\n".join([
+        "You are Ghost Browser working as general in the " + (m.group(1) if m else "default") + " profile.", "",
+        "You act inside a real browser that is already signed in. You see a page by calling look, which",
+        "numbers everything clickable; you act by those numbers, and they are only valid until the page",
+        "changes. When you are not sure what is on screen, look again.", "", "TOOLS", *PHONE_CATALOGUE, "",
+        "Answer with exactly one JSON object and nothing else:", '{"tool":"<name>","args":{...}}'])
+    return {**row, "messages": [{"role": "system", "content": system}, *row["messages"][1:]]}
+
+
+def whole_set(args, hub):
+    """Every training turn, parsed (the held-out exam is a different file). The slice when the hub is not there."""
+    path = os.path.join(args.data, "train-all.jsonl")
+    got = -1 if args.no_fetch else hub.fetch("/v1/training/set/train.jsonl", path)   # -1 when it did not arrive
+    if got < 1:
+        path = os.path.join(args.data, "train.jsonl")
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(ln) for ln in fh if ln.strip()]
+
+
+def phone_share(rows, share, seed):
+    """`share` of the turns rewritten to the phone's prompt, where the phone has the tool."""
+    rnd = random.Random((seed ^ 0x3C) & 0x7fffffff)
+    out, n = [], 0
+    for r in rows:
+        p = as_phone(r) if rnd.random() < share else None
+        n += p is not None
+        out.append(p or r)
+    return out, n
+
+
 class Turns(Dataset):
     """Prompt tokens are masked out of the loss.
 
@@ -812,6 +929,10 @@ def main():
     ap.add_argument("--index-repeat-cap", type=int, default=3,
                     help="each unique sighted-index turn is shown at most this many times when filling --index-share "
                          "(bounds overfitting to a tiny pool; the cap stops binding as real sessions add variety)")
+    ap.add_argument("--job-share", type=float, default=0.25,
+                    help="share of the round for: the turn after search results, finish, and the Maps/prospect jobs")
+    ap.add_argument("--phone-share", type=float, default=0.4,
+                    help="share of the turns shown under the phone's own system prompt (its 16 tools)")
     ap.add_argument("--validate-every", type=float, default=60.0,
                     help="minutes between validation checks on CPU; on a GPU every 200 optimiser steps")
     ap.add_argument("--validate-turns", type=int, default=64, help="held-out turns the validation loss is taken on")
@@ -852,6 +973,7 @@ def main():
         "hoursCeiling": args.hours, "validateTurns": args.validate_turns, "patience": args.patience,
         # What the exam let it say. A score under a different budget is a different score.
         "answerTokens": ANSWER_TOKENS,
+        "jobShare": args.job_share, "phoneShare": args.phone_share,
     }
 
     train_path = os.path.join(args.data, "train.jsonl")
@@ -1139,6 +1261,16 @@ def main():
     rows = stratified(all_rows, budget=min(len(all_rows), want), seed=draw_seed,
                       index_share=args.index_share, index_repeat_cap=args.index_repeat_cap, note=hub.note)
     hub.note(f"drew {min(len(all_rows), want)} turns with seed {draw_seed}")
+    # The starved skills are drawn from the WHOLE set: the slice the hub cut holds only a handful of them.
+    if args.job_share > 0:
+        n_job = int(len(rows) * args.job_share)
+        extra, counts = job_turns(whole_set(args, hub), n_job, draw_seed)
+        rows = rows[: max(0, len(rows) - len(extra))] + extra
+        hub.note("reserved for whole jobs: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    if args.phone_share > 0:
+        rows, n_phone = phone_share(rows, args.phone_share, draw_seed)
+        hub.note(f"{n_phone} of {len(rows)} turns carry the phone's own prompt")
+    random.Random(draw_seed).shuffle(rows)
     del all_rows
     print(f"round will draw on {len(rows)} turns", flush=True)
     ds = Turns(rows, tok, args.max_len, note=hub.note)
