@@ -4018,6 +4018,9 @@ async function judgeTick() {
   finally { judging = false; }
 }
 setInterval(() => { judgeTick().catch(() => {}); }, 60000).unref?.();
+/* The browser profiles' caches are cleared in profiles with no running browser, every 6 hours (2026-12-29:
+   uncapped caches filled /profiles to 100% and broke saving, training uploads and adapters). */
+require('./profileCachePrune').start({ profileDir: process.env.PROFILE_DIR || '/profiles', log });
 
 /*
  * THE RUNS, FOR THE DATA BROWSER. A page of the recent runs with their grade and how much of

@@ -96,6 +96,9 @@ const CHROME_ARGS = [
   '--disable-backgrounding-occluded-windows',
   '--disable-renderer-backgrounding',
   `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
+  /* 50 MB of HTTP cache per profile. Uncapped, ~60 profiles' caches filled the 10 GB /profiles volume
+     (2026-12-29, ENOSPC everywhere); profileCachePrune.js clears the other caches of idle profiles. */
+  `--disk-cache-size=${50 * 1024 * 1024}`,
 ];
 
 /*

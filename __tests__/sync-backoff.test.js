@@ -73,6 +73,33 @@ describe('the stream is paced', () => {
     expect(ms).toBeGreaterThan(1100);   // 6 MB at 4 MB/s ≈ 1.5 s
   }, 20000);
 
+  /* 2026-12-29: it lost the END of the stream into ctr (pipeline #3114, "short read ... unexpected EOF"): the tick kept
+     writing while waiting for drain, and process.exit() threw away what was still buffered. A reader that stops
+     for a while near the end, as ctr does while it commits a blob, must still get every byte, and no listener leak. */
+  it("a reader that pauses near the end still gets every byte, and drain listeners do not pile up", async () => {
+    const { spawn } = require("node:child_process");
+    const script = new URL("../scripts/throttle-stream.js", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    const data = Buffer.alloc(8 * 1024 * 1024, 3);
+    const p = spawn(process.execPath, [script, "40"], { stdio: ["pipe", "pipe", "pipe"] });
+    let got = 0, err = "", paused = false;
+    p.stderr.on("data", (c) => { err += c; });
+    p.stdout.on("data", (c) => {
+      got += c.length;
+      if (!paused && got > data.length * 0.8) { paused = true; p.stdout.pause(); setTimeout(() => p.stdout.resume(), 1500); }
+    });
+    p.stdin.end(data);
+    const code = await new Promise((res) => p.on("close", res));
+    expect(code).toBe(0);
+    expect(got).toBe(data.length);
+    expect(err).not.toMatch(/MaxListenersExceededWarning/);
+  }, 30000);
+  it("waits for drain before writing again and exits by flushing, not with process.exit", () => {
+    const src = readFileSync(new URL("../scripts/throttle-stream.js", import.meta.url), "utf8");
+    expect(src).toMatch(/if \(waiting \|\| finished\) return;/);
+    expect(src).not.toMatch(/process\.exit\(0\)/);
+    expect(src).toMatch(/clearInterval\(tick\);/);
+  });
+
   it("the cron wrapper skips a pass while the server is under pressure, and never for the always-running BuildKit daemon", () => {
     const sh = readFileSync(new URL('../../ops/host/bin/gb-sync-tenants.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     expect(sh).toMatch(/slow fdatasync/);
