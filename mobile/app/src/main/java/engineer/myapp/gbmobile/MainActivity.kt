@@ -3980,7 +3980,9 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
 
     private fun startModelDownload(idx: Int) {
         val m = ModelCatalog.models.getOrNull(idx) ?: return
-        if (models.isReady(m.id) && m.id != "custom") { settingsUi.modelStatus.value = "ready ✓"; vm.log("● ${m.label} already downloaded"); return }
+        if (settingsUi.modelProgress.value in 0..100) { vm.log("● a model download is already running"); return }
+        // The button says "Re-download" once the file exists, so a press always fetches it again (owner 2026-12-30:
+        // the hosted model was replaced and Re-download did nothing; this function used to stop early whenever the file existed).
         val url = if (m.id == "custom") vm.customUrl else m.url
         if (url.isBlank()) { vm.log("! paste a .task URL for the Custom option"); return }
         settingsUi.modelProgress.value = 0; settingsUi.modelStatus.value = "downloading…"; vm.log("↓ downloading ${m.label}…")

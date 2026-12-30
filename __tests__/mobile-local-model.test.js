@@ -153,7 +153,7 @@ describe('the trained agent model is one tap on the phone', () => {
   const catalog = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
   it('points at the shared model on the download page, first in the list, ChatML', () => {
     const first = catalog.slice(catalog.indexOf('val models = listOf('), catalog.indexOf('"qwen-0_5b"'));
-    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~490 MB", 492,/);
+    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,/);
     expect(first).toMatch(/"https:\/\/my-app\.engineer\/download\/ghost-browser\/model\/gb-agent\.task"/);
     expect(first).toMatch(/"chatml"/);
   });
@@ -176,5 +176,17 @@ describe('Custom on-device model has a URL field', () => {
     expect(main).toMatch(/onSetCustomModelUrl = \{ u -> vm\.customUrl = u; settingsUi\.customUrl\.value = u \}/);
     expect(main).toMatch(/val url = if \(m\.id == "custom"\) vm\.customUrl else m\.url/);
     expect(main).toMatch(/settingsUi\.customUrl\.value = vm\.customUrl/);
+  });
+});
+
+describe('Re-download downloads again', () => {
+  /* Owner 2026-12-30: "i keep pressing the redownload and noting is happening". startModelDownload returned with
+     "already downloaded" whenever the file existed, so a replaced model on the download page never reached the phone. */
+  it('a press is never short-circuited by the file already being there', () => {
+    const start = main.slice(main.indexOf('private fun startModelDownload('), main.indexOf('private fun doSignIn('));
+    expect(start).not.toMatch(/already downloaded/);
+    expect(start).not.toMatch(/models\.isReady\(m\.id\)/);
+    expect(start).toMatch(/models\.download\(m\.id, url, m\.sizeMb, vm\.hfToken,/);
+    expect(start).toMatch(/if \(settingsUi\.modelProgress\.value in 0\.\.100\) \{ vm\.log\("● a model download is already running"\); return \}/);
   });
 });
