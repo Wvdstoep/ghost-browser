@@ -260,6 +260,16 @@ function createStore({ file, now = Date.now }) {
     return out;
   }
 
+  /** A new name or description from the Replays page; the steps stay as they are. */
+  function rename(owner, id, b) {
+    const name = b.name === undefined ? undefined : String(b.name).trim().slice(0, 80);
+    if (name === '') throw bad('Give the replay a name.');
+    if (name && mine(owner).some((x) => x.id !== id && norm(x.name) === norm(name))) throw bad(`There is already a replay called "${name}".`, {}, 409);
+    const r = update(owner, id, (x) => { if (name) x.name = name; if (b.description !== undefined) x.description = String(b.description).slice(0, 1000); });
+    if (!r) throw bad('There is no replay with that id.', {}, 404);
+    return r;
+  }
+
   const remove = (owner, id) => { const all = read(); const rest = all.filter((r) => !(r.owner === owner && r.id === id)); if (rest.length === all.length) return false; write(rest); return true; };
 
   function health(r) {
@@ -279,9 +289,29 @@ function createStore({ file, now = Date.now }) {
     return mine(owner).filter((r) => (!want || r.sites.includes(want) || r.sites.includes(site)) && words.every((w) => norm(`${r.name} ${r.description} ${r.site} ${r.inputs.map((i) => i.name).join(' ')}`).includes(w)))
       .sort((a, b) => (b.stats.lastOk || b.updatedAt).localeCompare(a.stats.lastOk || a.updatedAt));
   }
-  return { list, get, save, remove, update, card, health };
+  return { list, get, save, rename, remove, update, card, health };
+}
+
+/** What will probably differ next time: what was typed, and the search words in an opened address. For the owner to tick, not to decide. */
+function likelyInputs(steps) {
+  const out = []; const taken = new Set();
+  const add = (name, value) => {
+    const v = String(value || '').replace(/\s+/g, ' ').trim();
+    if (v.length < 2 || v.length > 2000 || /^\d{1,2}$/.test(v) || out.some((i) => norm(i.example) === norm(v))) return;
+    let n = name; for (let k = 2; taken.has(n); k += 1) n = `${name}_${k}`;
+    taken.add(n); out.push({ name: n, example: v });
+  };
+  for (const s of steps) {
+    if (s.secret) continue;
+    if (s.do === 'type' || s.do === 'keys') {
+      const label = String((s.target && s.target.name) || '');
+      add(MESSAGE.test(label) || String(s.text).length > 60 ? 'message' : /city|town|place|location|plaats|stad|miasto|lokalizacja|\bort\b/i.test(label) ? 'city' : 'search', s.text);
+    }
+    if (s.do === 'open') try { for (const [k, v] of new URL(s.url).searchParams) if (/^(q|query|search|k|keyword|keywords|text|term|s|l|location|city|where|what)$/i.test(k)) add(/^(l|location|city|where)$/i.test(k) ? 'city' : 'search', v); } catch { /* not an address */ }
+  }
+  return out.slice(0, 8);
 }
 
 const inputKey = (values) => crypto.createHash('sha256').update(JSON.stringify(Object.keys(values).sort().map((k) => [k, norm(values[k])]))).digest('hex').slice(0, 24);
 
-module.exports = { createStore, blankText, blankUrl, fill, blanksIn, slug, sends, sendingName, say, lines, siteOf, inputKey, bad };
+module.exports = { createStore, likelyInputs, blankText, blankUrl, fill, blanksIn, slug, sends, sendingName, say, lines, siteOf, inputKey, bad };

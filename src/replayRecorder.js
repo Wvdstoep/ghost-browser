@@ -110,7 +110,21 @@ function createRecorder({ dir, now = Date.now }) {
     } catch { /* never in the way */ }
   }
 
-  return { record, get: load, sweep };
+  /** The newest recordings of this owner that could become a replay: not saved yet, not a replay's own run. */
+  function recent(owner, max = 12) {
+    let names = []; try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
+    const at = (f) => { try { return fs.statSync(path.join(dir, f)).mtimeMs; } catch { return 0; } };
+    const out = [];
+    for (const f of names.map((x) => [at(x), x]).sort((x, y) => y[0] - x[0]).slice(0, 150)) {
+      let r; try { r = open.get(f[1].slice(0, -5)) || JSON.parse(fs.readFileSync(path.join(dir, f[1]), 'utf8')); } catch { continue; }
+      if (r.owner !== owner || r.saved || r.replay || now() - Date.parse(r.at) > KEEP_MS) continue;
+      if (!r.steps.length || !['open', 'app'].includes(r.steps[0].do) || r.steps.filter((s) => s.do !== 'read' && s.do !== 'scroll').length < 1) continue;
+      out.push(r); if (out.length >= max) break;
+    }
+    return out;
+  }
+
+  return { record, get: load, sweep, recent, persist };
 }
 
 module.exports = { createRecorder, SECRET };

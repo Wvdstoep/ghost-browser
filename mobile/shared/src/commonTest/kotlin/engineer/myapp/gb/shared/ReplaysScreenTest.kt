@@ -20,6 +20,17 @@ class ReplaysScreenTest {
         assertEquals(1, ReplayJson.sets(inputs, mapOf("lead_type" to "a\nb"), "").size)
     }
 
+    @Test fun aRecentJobBecomesAReplayAndASchedule() {
+        val r = ReplayJson.recordings("""{"recordings":[{"sessionId":"s-1","at":"2026-12-30T22:28:12.336Z","site":"facebook.com","stepList":["1. open x"],"inputs":[{"name":"search","example":"bouw"}]}]}""")!![0]
+        assertEquals("2026-12-30 22:28", r.at); assertEquals("bouw", r.inputs[0].example); assertNull(ReplayJson.recordings("<html>"))
+        assertEquals("lead_type", ReplayJson.inputName(" Lead type ")); assertEquals("city", ReplayJson.inputName("2 City!")); assertEquals("", ReplayJson.inputName("12"))
+        assertEquals("""{"sessionId":"s-1","name":"Groups","inputs":[{"name":"topic","example":"bouw"}]}""", ReplayJson.saveBody("s-1", " Groups ", listOf("topic" to "bouw")))
+        assertEquals("""{"every":"day","at":"07:30","runs":[{"topic":"a"}]}""", ReplayJson.scheduleBody("day", "07:30", 0, listOf(mapOf("topic" to "a"))))
+        assertEquals("""{"every":"off"}""", ReplayJson.scheduleBody("off", "", 0, emptyList()))
+        assertTrue(ReplayJson.isTime("23:59")); assertFalse(ReplayJson.isTime("24:00")); assertFalse(ReplayJson.isTime("8:00"))
+        assertEquals("A", ReplayJson.finds("""{"scheduled":{"newest":[{"name":"A"}]}}""")[0]["name"]); assertEquals(0, ReplayJson.finds("{}").size)
+    }
+
     @Test fun aRunIsToldInWordsAndItsTableIsSafeForASpreadsheet() {
         val held = ReplayJson.run("""{"runId":"rr-1","state":"waiting_to_send","steps":"4 of 6 done"}""")!!
         assertTrue(held.message.contains("Nothing was sent"))
@@ -27,5 +38,10 @@ class ReplaysScreenTest {
         assertEquals("signed out", done.message)
         assertEquals("\"name\",\"phone\"\r\n\"A \"\"B\"\"\",\"'+48 1\"", ReplayJson.csv(done.columns, done.rows))
         assertNull(ReplayJson.run("""{"error":"x"}"""))
+    }
+
+    @Test fun aHubThatRestartsIsAskedAgain() {
+        assertTrue(ReplayJson.away("") && ReplayJson.away("Bad Gateway") && ReplayJson.away("""{"error":"The hub did not answer. Try again in a moment."}"""))
+        assertFalse(ReplayJson.away("""{"error":"topic is missing"}""") || ReplayJson.away("""{"replays":[]}"""))
     }
 }

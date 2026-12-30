@@ -16,6 +16,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
@@ -25,6 +26,9 @@ data class ReplayInfo(
     val id: String, val name: String, val description: String, val where: String, val inputs: List<ReplayInput>,
     val sends: Boolean, val columns: List<String>, val health: String, val schedule: String,
 )
+
+/** A job Claude did lately that is not a replay yet. */
+data class Recording(val sessionId: String, val at: String, val site: String, val steps: List<String>, val inputs: List<ReplayInput>)
 
 /** What a run answered: its state in the owner's words, the table, and what there is to do. */
 data class ReplayRun(
@@ -41,11 +45,39 @@ object ReplayJson {
 
     fun error(raw: String): String = obj(raw)?.s("error") ?: "The hub gave no answer. Check the connection."
 
+    /** No answer from the hub itself: a gateway page, nothing, or the app's own "did not answer". */
+    fun away(raw: String): Boolean { val o = obj(raw) ?: return true; return o.s("error").let { it.startsWith("The hub did not answer") || it == "no answer from the cluster" } }
+
     fun replays(raw: String): List<ReplayInfo>? = obj(raw)?.takeIf { it["replays"] is JsonArray }?.list("replays")?.map { r ->
         ReplayInfo(r.s("replayId"), r.s("name"), r.s("description"), r.s("app").ifBlank { r.s("site") },
             r.list("inputs").map { ReplayInput(it.s("name"), it.s("example"), it.s("description"), it.s("optional") == "true") },
             r.s("sends") == "true", r.words("returnsRows"), r.s("health"), r.s("schedule"))
     }
+
+    fun recordings(raw: String): List<Recording>? = obj(raw)?.takeIf { it["recordings"] is JsonArray }?.list("recordings")?.map { r ->
+        Recording(r.s("sessionId"), r.s("at").take(16).replace('T', ' '), r.s("site"), r.words("stepList"), r.list("inputs").map { ReplayInput(it.s("name"), it.s("example"), "", false) })
+    }
+
+    /** What a schedule found lately, newest first. */
+    fun finds(raw: String): List<Map<String, String>> = (obj(raw)?.get("scheduled") as? JsonObject)?.list("newest")?.map { r -> r.entries.associate { (k, v) -> k to ((v as? JsonPrimitive)?.content ?: "") } } ?: emptyList()
+
+    /** "Lead type" becomes lead_type: what the hub accepts as the name of an input. */
+    fun inputName(raw: String): String = raw.trim().lowercase().map { if (it in 'a'..'z' || it in '0'..'9') it else '_' }.joinToString("").replace(Regex("_+"), "_").trim('_').dropWhile { it !in 'a'..'z' }.take(31)
+
+    fun saveBody(sessionId: String, name: String, inputs: List<Pair<String, String>>): String = buildJsonObject {
+        put("sessionId", sessionId); put("name", name.trim())
+        put("inputs", buildJsonArray { inputs.forEach { (n, example) -> add(buildJsonObject { put("name", n); put("example", example) }) } })
+    }.toString()
+
+    fun renameBody(name: String): String = buildJsonObject { put("name", name.trim()) }.toString()
+
+    fun scheduleBody(every: String, at: String, hours: Int, sets: List<Map<String, String>>): String = buildJsonObject {
+        put("every", every)
+        if (every == "day") put("at", at)
+        if (every == "hour") put("n", hours)
+        if (every != "off") put("runs", buildJsonArray { sets.forEach { m -> add(buildJsonObject { m.forEach { (k, v) -> put(k, v) } }) } })
+    }.toString()
+    fun isTime(s: String): Boolean = Regex("^([01][0-9]|2[0-3]):[0-5][0-9]$").matches(s)
 
     fun run(raw: String): ReplayRun? {
         val o = obj(raw) ?: return null
@@ -83,6 +115,16 @@ object ReplayJson {
  * Replays: jobs Claude did once, run again from here with other inputs and without any AI. Phone, desktop and web
  * share this screen; each gives only `call` (method, path, body → the answer's text).
  */
+internal const val HUB_AWAY = "The hub is not answering. It may be restarting, which takes about a minute. Trying again by itself…"
+
+/** Asks again every five seconds, two minutes long, while the hub is away (it restarts at every update). Only for calls that may be repeated. */
+internal suspend fun askPatiently(call: suspend (String, String, String?) -> String, method: String, path: String, body: String?, onAway: () -> Unit): String {
+    var raw = call(method, path, body)
+    var n = 0
+    while (ReplayJson.away(raw) && n++ < 24) { onAway(); delay(5000); raw = call(method, path, body) }
+    return raw
+}
+
 @Composable
 fun ReplaysScreen(call: suspend (method: String, path: String, body: String?) -> String, onEvidence: () -> Unit, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
@@ -92,7 +134,7 @@ fun ReplaysScreen(call: suspend (method: String, path: String, body: String?) ->
     var replays by remember { mutableStateOf<List<ReplayInfo>?>(null) }
     var error by remember { mutableStateOf("") }
     var open by remember { mutableStateOf("") }
-    fun load() { scope.launch { val raw = call("GET", "/v1/replays", null); val got = ReplayJson.replays(raw); if (got != null) { replays = got; error = "" } else error = ReplayJson.error(raw) } }
+    fun load() { scope.launch { val raw = askPatiently(call, "GET", "/v1/replays", null) { error = HUB_AWAY }; val got = ReplayJson.replays(raw); if (got != null) { replays = got; error = "" } else error = ReplayJson.error(raw) } }
     LaunchedEffect(Unit) { load() }
 
     Column(modifier.background(cs.background).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -103,14 +145,74 @@ fun ReplaysScreen(call: suspend (method: String, path: String, body: String?) ->
             }
             TextButton(onClick = { load() }) { Text("Refresh", color = Brand) }
         }
+        NewReplay(call) { load() }
         if (error.isNotBlank()) Text(error, color = cs.error, style = MaterialTheme.typography.bodyMedium)
         val list = replays
         if (list == null && error.isBlank()) Text("Loading…", color = cs.onSurfaceVariant)
-        if (list != null && list.isEmpty()) Text("No replays yet. Let Claude do a job in the browser once and ask it to save the job as a replay. It then shows here.", color = cs.onSurfaceVariant)
+        if (list != null && list.isEmpty()) Text("No replays yet. Let Claude do a job in the browser once, then choose it under New replay.", color = cs.onSurfaceVariant)
         list?.forEach { r ->
             key(r.id) { ReplayCard(r, open == r.id, { open = if (open == r.id) "" else r.id }, call, copy, onChanged = { load() }) }
         }
         TextButton(onClick = onEvidence, contentPadding = PaddingValues(0.dp)) { Text("Action recordings and run evidence", fontSize = 12.sp) }
+    }
+}
+
+/** The jobs Claude did lately, in words. Choose one, tick what changes each time, give it a name. */
+@Composable
+private fun NewReplay(call: suspend (String, String, String?) -> String, onSaved: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var list by remember { mutableStateOf<List<Recording>?>(null) }
+    var error by remember { mutableStateOf("") }
+    var chosen by remember { mutableStateOf("") }
+    if (!open) {
+        OutlinedButton(onClick = { open = true; list = null; error = ""; scope.launch { val raw = call("GET", "/v1/replays/recordings", null); list = ReplayJson.recordings(raw); if (list == null) error = ReplayJson.error(raw) } }) { Text("New replay") }
+        return
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, cs.outline, RoundedCornerShape(12.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Text("Choose a job Claude did", Modifier.weight(1f).padding(top = 12.dp), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+            TextButton(onClick = { open = false; chosen = "" }) { Text("Close") }
+        }
+        if (error.isNotBlank()) Text(error, color = cs.error, style = MaterialTheme.typography.bodyMedium)
+        val jobs = list
+        if (jobs == null) { if (error.isBlank()) Text("Loading…", color = cs.onSurfaceVariant); return@Column }
+        if (jobs.isEmpty()) Text("There are no new jobs. Ask Claude to do the job once in Ghost Browser; it is recorded by itself and stays here for 14 days.", color = cs.onSurfaceVariant)
+        jobs.forEach { j ->
+            key(j.sessionId) {
+                val mine = chosen == j.sessionId
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(cs.surfaceVariant).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(j.site, color = cs.onSurface)
+                    Text("${j.at} UTC · ${j.steps.size} steps" + (j.inputs.firstOrNull()?.let { " · \"${it.example.take(40)}\"" } ?: ""), fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    if (!mine) TextButton(onClick = { chosen = j.sessionId; error = "" }, contentPadding = PaddingValues(0.dp)) { Text("Use this", color = Brand) }
+                    else {
+                        var name by remember { mutableStateOf("") }
+                        var busy by remember { mutableStateOf(false) }
+                        val on = remember { mutableStateMapOf<Int, Boolean>().apply { j.inputs.indices.forEach { put(it, true) } } }
+                        val names = remember { mutableStateMapOf<Int, String>().apply { j.inputs.forEachIndexed { i, x -> put(i, x.name) } } }
+                        Text(j.steps.joinToString("\n"), fontSize = 12.sp, color = cs.onSurfaceVariant)
+                        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name of the replay") })
+                        if (j.inputs.isNotEmpty()) Text("What changes each time?", color = cs.onSurface)
+                        j.inputs.forEachIndexed { i, x ->
+                            Row(Modifier.fillMaxWidth()) {
+                                Checkbox(on[i] == true, { on[i] = it }, enabled = !busy)
+                                OutlinedTextField(names[i].orEmpty(), { names[i] = it }, Modifier.weight(1f), enabled = on[i] == true && !busy, singleLine = true, label = { Text("\"${x.example.take(40)}\" is the") })
+                            }
+                        }
+                        val picked = j.inputs.indices.filter { on[it] == true }.map { ReplayJson.inputName(names[it].orEmpty()) to j.inputs[it].example }
+                        val fine = name.isNotBlank() && picked.all { it.first.isNotBlank() } && picked.map { it.first }.distinct().size == picked.size
+                        Button(enabled = fine && !busy, colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn), onClick = {
+                            busy = true; error = ""
+                            scope.launch {
+                                val raw = call("POST", "/v1/replays", ReplayJson.saveBody(j.sessionId, name, picked)); busy = false
+                                if (raw.contains("\"saved\"")) { open = false; chosen = ""; onSaved() } else error = ReplayJson.error(raw)
+                            }
+                        }) { Text(if (busy) "Saving…" else "Save replay") }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -128,9 +230,11 @@ private fun ReplayCard(r: ReplayInfo, open: Boolean, toggle: () -> Unit, call: s
     fun go(body: String) {
         busy = true; problem = ""
         scope.launch {
-            var raw = call("POST", "/v1/replays/run", body); var got = ReplayJson.run(raw)
-            while (got != null && got.state == "running") { run = got; raw = call("GET", "/v1/replays/runs/${got.runId}", null); got = ReplayJson.run(raw) }
-            if (got != null) run = got else problem = ReplayJson.error(raw)
+            // a job that sends is never started a second time by itself: the first call may have arrived
+            var raw = if (r.sends) call("POST", "/v1/replays/run", body) else askPatiently(call, "POST", "/v1/replays/run", body) { problem = HUB_AWAY }
+            var got = ReplayJson.run(raw)
+            while (got != null && got.state == "running") { run = got; problem = ""; raw = askPatiently(call, "GET", "/v1/replays/runs/${got.runId}", null) { problem = HUB_AWAY }; got = ReplayJson.run(raw) }
+            if (got != null) { run = got; problem = "" } else problem = ReplayJson.error(raw)
             busy = false; onChanged()
         }
     }
@@ -163,6 +267,7 @@ private fun ReplayCard(r: ReplayInfo, open: Boolean, toggle: () -> Unit, call: s
             }
             TextButton(onClick = toggle) { Text("Close") }
         }
+        ReplayManage(r, sets, ready, call, onChanged)
         if (problem.isNotBlank()) Text(problem, color = cs.error, style = MaterialTheme.typography.bodyMedium)
 
         run?.let { x ->
@@ -189,4 +294,60 @@ private fun ReplayCard(r: ReplayInfo, open: Boolean, toggle: () -> Unit, call: s
             } else if (x.text.isNotBlank()) SelectionContainer { Text(x.text, fontSize = 12.sp, color = cs.onSurface) }
         }
     }
+}
+
+/** Plan, rename and delete one replay. */
+@Composable
+private fun ReplayManage(r: ReplayInfo, sets: List<Map<String, String>>, ready: Boolean, call: suspend (String, String, String?) -> String, onChanged: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var part by remember(r.id) { mutableStateOf("") }   // "", plan, rename, delete
+    var problem by remember(r.id) { mutableStateOf("") }
+    var busy by remember(r.id) { mutableStateOf(false) }
+    var finds by remember(r.id) { mutableStateOf<List<Map<String, String>>>(emptyList()) }
+    LaunchedEffect(r.id, r.schedule) { finds = if (r.schedule.isBlank()) emptyList() else ReplayJson.finds(call("GET", "/v1/replays/${r.id}", null)) }
+    fun send(method: String, path: String, body: String?, sign: String) {
+        busy = true; problem = ""
+        scope.launch { val raw = call(method, "/v1/replays/${r.id}$path", body); busy = false; if (raw.contains("\"$sign\"")) { part = ""; onChanged() } else problem = ReplayJson.error(raw) }
+    }
+    if (finds.isNotEmpty()) {
+        Text("Found lately", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+        SelectionContainer { Column { finds.take(20).forEach { f -> Text(f.filterKeys { it != "foundAt" }.values.filter { it.isNotBlank() }.joinToString(" · ").take(300), fontSize = 12.sp, color = cs.onSurface) } } }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!r.sends) TextButton(onClick = { part = if (part == "plan") "" else "plan" }, contentPadding = PaddingValues(0.dp)) { Text("Schedule", color = Brand) }
+        TextButton(onClick = { part = if (part == "rename") "" else "rename" }, contentPadding = PaddingValues(0.dp)) { Text("Rename", color = Brand) }
+        TextButton(onClick = { part = if (part == "delete") "" else "delete" }, contentPadding = PaddingValues(0.dp)) { Text("Delete", color = cs.error) }
+    }
+    when (part) {
+        "plan" -> {
+            var every by remember { mutableStateOf("day") }
+            var at by remember { mutableStateOf("08:00") }
+            var hours by remember { mutableStateOf("6") }
+            Text("It runs with what is filled in above. You get a notification only when there is something new, or when it stops working.", fontSize = 12.sp, color = cs.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = every == "day", onClick = { every = "day" }, label = { Text("Every day") })
+                FilterChip(selected = every == "hour", onClick = { every = "hour" }, label = { Text("Every few hours") })
+            }
+            if (every == "day") OutlinedTextField(at, { at = it.take(5) }, singleLine = true, isError = !ReplayJson.isTime(at), label = { Text("Time, e.g. 08:00") })
+            else OutlinedTextField(hours, { v -> hours = v.filter { it.isDigit() }.take(3) }, singleLine = true, label = { Text("Every how many hours") })
+            val n = hours.toIntOrNull() ?: 0
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !busy && ready && (if (every == "day") ReplayJson.isTime(at) else n in 1..168), colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn),
+                    onClick = { send("POST", "/schedule", ReplayJson.scheduleBody(every, at, n, sets), "replayId") }) { Text("Save schedule") }
+                if (r.schedule.isNotBlank()) TextButton(enabled = !busy, onClick = { send("POST", "/schedule", ReplayJson.scheduleBody("off", "", 0, emptyList()), "replayId") }) { Text("Stop it") }
+            }
+            if (!ready) Text("Fill in the fields above first.", fontSize = 12.sp, color = cs.onSurfaceVariant)
+        }
+        "rename" -> {
+            var name by remember { mutableStateOf(r.name) }
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name") })
+            Button(enabled = !busy && name.isNotBlank() && name.trim() != r.name, colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn), onClick = { send("POST", "", ReplayJson.renameBody(name), "replayId") }) { Text("Save name") }
+        }
+        "delete" -> {
+            Text("Delete \"${r.name}\" for good? Claude can no longer use it either.", color = cs.onSurface)
+            Button(enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError), onClick = { send("DELETE", "", null, "deleted") }) { Text("Delete replay") }
+        }
+    }
+    if (problem.isNotBlank()) Text(problem, color = cs.error, style = MaterialTheme.typography.bodyMedium)
 }

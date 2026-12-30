@@ -192,9 +192,10 @@ function createRunner({ store, recorder, requestApi, now = Date.now, wait = (ms)
   async function readPage(run, step) {
     let d = await call(run, 'browser_read');
     let text = String(d.content || '');
-    for (let i = 0; i < 4 && text.trim().length < 40; i += 1) { await wait(1500); d = await call(run, 'browser_read'); text = String(d.content || ''); }
+    const wasEmpty = step.sample != null && step.sample.length < 40;   // a search page before the search: empty then, empty now
+    for (let i = 0; i < 4 && !wasEmpty && text.trim().length < 40; i += 1) { await wait(1500); d = await call(run, 'browser_read'); text = String(d.content || ''); }
     if (d.url) run.page = { url: d.url, title: d.title || '' };
-    if (text.trim().length < 40) { await explain(run); run.doubts.push(`Step ${step.n}: the page was (almost) empty.`); }
+    if (!wasEmpty && text.trim().length < 40) { await explain(run); run.doubts.push(`Step ${step.n}: the page was (almost) empty.`); }
     const flat = text.replace(/\s+/g, ' ').trim();
     if (run.changed && step.sample && step.sample.length > 200 && flat.slice(0, 1500) === step.sample) run.doubts.push(`Step ${step.n}: the page is word for word the one from the recording, although the inputs are different. The new input may not have been used.`);
     run.seenText += ` ${norm(d.url)} ${norm(flat)}`;

@@ -499,6 +499,15 @@ describe('Rows, for every result, for many inputs', () => {
     expect(learnList([{ name: 'name', example: 'Afro Look' }, { name: 'phone', example: '05.10.2021' }], page).error).toBeTruthy();
   });
 
+  it('a page that was empty in the recording may be empty again', async () => {
+    const site = directory(log); const read = site.read; let blank = true; site.read = () => (blank ? 'No recent searches' : read());
+    const w = setup(site); const h = w.hand();
+    const job = async (city) => { blank = true; await h.c('browser_open', {}); await h.c('browser_navigate', { url: `https://dir.example/?city=${city}` }); await h.c('browser_read'); };
+    await job('Ede'); await h.c('browser_close');
+    const r = w.save(h.sid, { name: 'empty', inputs: [{ name: 'city', example: 'Ede' }] });
+    expect((await w.run({ replayId: r.id, inputs: { city: 'Goes' } })).doubts || []).toEqual([]);
+  });
+
   it('a column that went empty everywhere is a doubt, not a success', async () => {
     const site = directory(log); const w = setup(site); const h = await oneShop(w); const r = w.save(h.sid, leads);
     const read = site.read; site.read = () => read().replace(/Phone: \S+/g, 'Call us');
@@ -511,6 +520,41 @@ describe('Rows, for every result, for many inputs', () => {
     const w = setup(directory(log)); const h = await oneShop(w);
     expect(() => w.save(h.sid, { ...leads, fields: [{ name: 'email', example: 'a@b.nl' }] })).toThrow(/was not found/);
     expect(() => w.save(h.sid, { ...leads, sends: [3] })).toThrow(/every item of a list/);
+  });
+});
+
+describe('The Replays page', () => {
+  it('makes a replay of a recent job, renames it, plans it and deletes it, over the routes', async () => {
+    const express = require('express');
+    const w = setup(directory(log), { now: Date.now }); const h = await oneShop(w);   // the real clock: recordings are cleaned up by file date
+    const other = w.hand({ owner: 'somebody' }); await other.c('browser_open'); await other.c('browser_navigate', { url: 'https://dir.example/?q=secret' });
+    const app = express(); w.svc.routes(app, (q, _r, next) => { q.client = { owner: 'dana' }; next(); }, express.json());
+    const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+    const call = async (method, p, body) => (await fetch(`http://127.0.0.1:${server.address().port}${p}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) })).json();
+    try {
+      const { recordings } = await call('GET', '/v1/replays/recordings');
+      expect(recordings).toHaveLength(1);   // not the job of somebody else
+      expect(recordings[0]).toMatchObject({ sessionId: h.sid, site: 'dir.example' });
+      expect(recordings[0].inputs.map((i) => i.example)).toContain('Ede');
+      const input = recordings[0].inputs.find((i) => i.example === 'Ede');
+      const { saved } = await call('POST', '/v1/replays', { sessionId: h.sid, name: 'Shops', inputs: [{ name: 'city', example: input.example }] });
+      expect(saved.name).toBe('Shops');
+      expect((await call('GET', '/v1/replays/recordings')).recordings).toEqual([]);
+      expect((await call('POST', `/v1/replays/${saved.replayId}`, { name: 'Shops per town' })).name).toBe('Shops per town');
+      expect((await call('POST', `/v1/replays/${saved.replayId}`, { name: ' ' })).error).toMatch(/name/);
+      expect((await call('POST', '/v1/replays/rp-none', { name: 'x' })).error).toMatch(/no replay/);
+      expect((await call('POST', `/v1/replays/${saved.replayId}/schedule`, { every: 'day', at: '07:30', runs: [{ city: 'Goes' }] })).schedule).toContain('every day at 07:30');
+      expect((await call('POST', `/v1/replays/${saved.replayId}/schedule`, { every: 'off' })).schedule).toBeUndefined();
+      expect(await call('DELETE', `/v1/replays/${saved.replayId}`)).toEqual({ deleted: saved.replayId });
+    } finally { await new Promise((ok) => { server.close(ok); server.closeAllConnections(); }); }
+  });
+
+  it('suggests what probably changes: searches, towns and messages, never a password', () => {
+    const { likelyInputs } = require('../src/replays');
+    expect(likelyInputs([
+      { do: 'open', url: 'https://jobs.example/find?q=welder&l=Ede&page=2' }, { do: 'type', target: { name: 'Search' }, text: 'Welder' }, { do: 'type', target: { name: 'Email' }, text: 'x', secret: true },
+      { do: 'type', target: { name: 'Write a comment' }, text: 'Hello there' }, { do: 'type', target: { name: 'Search' }, text: 'night shift' }, { do: 'open', url: 'not an address' },
+    ])).toEqual([{ name: 'search', example: 'welder' }, { name: 'city', example: 'Ede' }, { name: 'message', example: 'Hello there' }, { name: 'search_2', example: 'night shift' }]);
   });
 });
 

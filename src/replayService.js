@@ -4,7 +4,7 @@
  * runner, the /v1/replays routes, and what a Claude session is told about them without asking.
  */
 const path = require('path');
-const { createStore, lines, siteOf, bad } = require('./replays');
+const { createStore, likelyInputs, lines, siteOf, bad } = require('./replays');
 const { createRecorder } = require('./replayRecorder');
 const { createRunner } = require('./replayRun');
 const apps = require('./replayApps');
@@ -150,6 +150,9 @@ function createReplayService({ dir, requestApi, ownKey = () => '', bookOf = (c) 
       if (!run) throw bad('That run is not known any more (runs are forgotten after a restart or six hours). For a replay that sends, look at the site before running it again.', {}, 404);
       return runner.settle(run, waitMs);
     }));
+    /* "New replay" on the Replays page: the jobs Claude did lately, in words, with what probably changes. */
+    app.get('/v1/replays/recordings', authed, answer((_req, owner) => ({ recordings: recorder.recent(owner).map((r) => ({
+      sessionId: r.sessionId, at: r.at, site: r.app ? r.steps[0].label || r.steps[0].pkg : siteOf(r.steps[0].url), stepList: lines(r.steps).slice(0, 40), inputs: likelyInputs(r.steps) })) })));
     app.get('/v1/replays/:id', authed, answer((req, owner) => {
       const r = store.get(owner, req.params.id);
       if (!r) throw bad('There is no replay with that id.', {}, 404);
@@ -162,11 +165,12 @@ function createReplayService({ dir, requestApi, ownKey = () => '', bookOf = (c) 
       if (!rec || rec.owner !== owner) throw bad('There is no recording of that session. Only sessions driven with the browser_ tools are recorded, and recordings are kept for 14 days.', {}, 404);
       const { replay, warnings } = store.save(owner, rec, b);
       if (b.preview) return { preview: true, recorded: lines(rec.steps), wouldSave: lines(replay.steps), inputs: replay.inputs, ...(replay.columns.length ? { returnsRows: replay.columns } : {}), ...(warnings.length ? { warnings } : {}) };
-      rec.saved = true;
+      rec.saved = true; recorder.persist(rec);
       return { saved: store.card(replay), stepList: lines(replay.steps), ...(warnings.length ? { warnings } : {}),
         next: replay.inputs.length ? `Prove it: replay_run ${replay.id} with OTHER inputs than the example.` : `Prove it: replay_run ${replay.id}.` };
     }));
     app.post('/v1/replays/run', authed, json, answer((req, owner) => runner.settle(runner.start(owner, req.body || {}, req.get('authorization') || (owner === 'owner' ? ownKey() : '')), waitMs)));   // the console signs in with a cookie
+    app.post('/v1/replays/:id', authed, json, answer((req, owner) => store.card(store.rename(owner, req.params.id, req.body || {}))));
     app.post('/v1/replays/:id/schedule', authed, json, answer((req, owner) => store.card(setSchedule(owner, req.params.id, req.body || {}))));
     app.delete('/v1/replays/:id', authed, answer((req, owner) => {
       if (!store.remove(owner, req.params.id)) throw bad('There is no replay with that id.', {}, 404);
