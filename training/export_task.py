@@ -45,6 +45,37 @@ REF_TASK_URL = ("https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/r
 # the newest page or numbered list), ~1,500-3,500 tokens, the window the model was TRAINED in (max-len 4096).
 PREFILL_LENS = (8, 64, 128, 256, 512, 1280, 2048, 4096)
 
+# Runs a litert-torch converter module with lightweight_conversion forced on (see to_tflite: the 2 GB wall).
+LIGHTWEIGHT_RUNNER = r"""
+import functools, inspect, runpy, sys
+def _force(fn):
+    @functools.wraps(fn)
+    def w(*a, **k):
+        k["lightweight_conversion"] = True
+        return fn(*a, **k)
+    return w
+def _patch(ns):
+    for name, obj in list(vars(ns).items()):
+        try:
+            if inspect.isfunction(obj) and "lightweight_conversion" in inspect.signature(obj).parameters:
+                setattr(ns, name, _force(obj))
+            elif inspect.isclass(obj):
+                for an, av in list(vars(obj).items()):
+                    if inspect.isfunction(av) and "lightweight_conversion" in inspect.signature(av).parameters:
+                        setattr(obj, an, _force(av))
+        except (TypeError, ValueError):
+            pass
+import litert_torch
+import litert_torch._convert.interface as _i
+import litert_torch._convert.core as _c
+for ns in (_i, _c, litert_torch):
+    _patch(ns)
+print("lightweight_conversion forced on", flush=True)
+mod = sys.argv[1]
+sys.argv = [mod] + sys.argv[2:]
+runpy.run_module(mod, run_name="__main__")
+"""
+
 
 def say(s):
     print(f"  {s}", flush=True)
@@ -142,27 +173,49 @@ def to_tflite(merged, work, prefill=4096, kv=4096, quantize="dynamic_int8", base
             continue
     if not mod:
         raise SystemExit("neither litert_torch nor ai_edge_torch is installed (pip install litert-torch)")
-    say(f"converting to tflite via {mod} (quantize={quantize}, prefill={prefill}, kv={kv})")
-    cmd = [sys.executable, "-m", mod,
-           "--checkpoint_path", merged, "--output_path", work, "--output_name_prefix", "gb-agent",
-           "--kv_cache_max_len", str(kv), "--quantize", quantize]
-    # The official litert-community Qwen .task carries prefill signatures 8/64/128/256/512/1280; ours had only
-    # 1280, so the phone padded every prompt to 1280 (2026-12-30: garbage on the phone). Same lengths as theirs.
-    for n in PREFILL_LENS:
-        if n <= kv:
-            cmd += ["--prefill_seq_lens", str(n)]
     # The qwen converter builds a 3B model (36 layers) unless told the size; a 0.5B checkpoint then
     # fails with KeyError 'model.layers.24...'. Pass the size of OUR base when the converter has the flag.
     size = model_size(base)
     helptext = subprocess.run([sys.executable, "-m", mod, "--helpfull"], stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace").stdout
-    if size and "model_size" in helptext:
-        cmd += ["--model_size", size]
-        say(f"model size {size}")
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-    sys.stdout.write(r.stdout[-4000:])
-    outs = [os.path.join(work, f) for f in os.listdir(work) if f.endswith(".tflite")]
-    if r.returncode != 0 or not outs:
+    # THE 2 GB WALL. The converter writes the model unquantised before it quantises: 0.5B x 4 bytes = 1.98 GB, and a
+    # 4096 window adds ~100 MB of attention-mask constants, so the write fails "Module size is greater than 2GB"
+    # (2026-12-30). litert-torch's own answer is lightweight_conversion (constants kept as resources, folded at run
+    # time); the qwen script has no flag for it, so LIGHTWEIGHT_RUNNER switches it on. If that fails, a 2048 window
+    # still fits the normal path. The window that was produced is written to <work>/kv.txt: the phone's token limit
+    # must match the file's cache.
+    attempts = [(kv, True)] if kv > 1280 else [(kv, False)]
+    if kv > 2048:
+        attempts.append((2048, False))
+    runner = os.path.join(work, "lightweight_runner.py")
+    with open(runner, "w", encoding="utf-8") as fh:
+        fh.write(LIGHTWEIGHT_RUNNER)
+    outs, last = [], ""
+    for kv_try, light in attempts:
+        cmd = [sys.executable] + ([runner, mod] if light else ["-m", mod]) + [
+            "--checkpoint_path", merged, "--output_path", work, "--output_name_prefix", "gb-agent",
+            "--kv_cache_max_len", str(kv_try), "--quantize", quantize]
+        # The official litert-community Qwen .task carries prefill signatures 8/64/128/256/512/1280; ours had only
+        # 1280, so the phone padded every prompt to 1280 (2026-12-30: garbage on the phone). Theirs, plus 2048/4096.
+        for n in PREFILL_LENS:
+            if n <= kv_try:
+                cmd += ["--prefill_seq_lens", str(n)]
+        if size and "model_size" in helptext:
+            cmd += ["--model_size", size]
+        say(f"converting to tflite via {mod} (quantize={quantize}, kv={kv_try}, lightweight={light}, model size {size})")
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        last = r.stdout[-4000:]
+        sys.stdout.write(last)
+        outs = [os.path.join(work, f) for f in os.listdir(work) if f.endswith(".tflite")]
+        if r.returncode == 0 and outs:
+            with open(os.path.join(work, "kv.txt"), "w") as fh:
+                fh.write(str(kv_try))
+            say(f"converted with kv={kv_try} (lightweight={light})")
+            break
+        for f in outs:
+            os.remove(f)
+        outs = []
+    if not outs:
         raise SystemExit("tflite conversion failed (see output above)")
     out_tflite = max(outs, key=os.path.getsize)
     say(f"tflite written: {os.path.getsize(out_tflite) / 1e6:.0f} MB — {out_tflite}")
@@ -284,7 +337,9 @@ def main():
     bundle(tflite, tokenizer, out_task, os.path.join(work, "ref.task"))
     digest = sha256_of(out_task)
     say(f"sha256 {digest} in {time.time() - started:.0f}s")
-    print(json.dumps({"task": out_task, "sha256": digest, "size": os.path.getsize(out_task)}))
+    kv_file = os.path.join(work, "kv.txt")
+    kv_used = int(open(kv_file).read().strip()) if os.path.isfile(kv_file) else args.kv
+    print(json.dumps({"task": out_task, "sha256": digest, "size": os.path.getsize(out_task), "kv": kv_used}))
     return 0
 
 
