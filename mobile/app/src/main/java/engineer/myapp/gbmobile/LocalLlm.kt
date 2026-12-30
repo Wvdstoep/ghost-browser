@@ -18,17 +18,21 @@ class LocalLlm(
     private val family: String = "chatml",
     private val maxTokens: Int = 1024,
     private val greedy: Boolean = false,
+    /** Breadcrumbs before each risky step (LlmCrashReport): a native crash in MediaPipe leaves no other trace. */
+    private val trace: (String) -> Unit = {},
 ) : Llm {
     @Volatile private var engine: LlmInference? = null
 
     private fun ensure(): LlmInference {
         engine?.let { return it }
+        trace("loading the model (maxTokens=$maxTokens, ${java.io.File(modelPath).length() / 1_000_000} MB)")
         val opts = LlmInferenceOptions.builder()
             .setModelPath(modelPath)
             .setMaxTokens(maxTokens)
             .build()
         val e = LlmInference.createFromOptions(ctx, opts)
         engine = e
+        trace("model loaded")
         return e
     }
 
@@ -39,10 +43,15 @@ class LocalLlm(
             "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n"
         return try {
             val e = ensure()
-            if (!greedy) e.generateResponse(prompt) ?: ""
+            if (!greedy) { trace("generating (prompt ${prompt.length} chars)"); e.generateResponse(prompt) ?: "" }
             else {
+                trace("creating a greedy session")
                 val s = LlmInferenceSession.createFromOptions(e, LlmInferenceSessionOptions.builder().setTopK(1).setTemperature(0.0f).build())
-                try { s.addQueryChunk(prompt); s.generateResponse() ?: "" } finally { try { s.close() } catch (x: Exception) {} }
+                try {
+                    trace("adding the prompt (${prompt.length} chars)"); s.addQueryChunk(prompt)
+                    trace("generating (prompt ${prompt.length} chars)"); val out = s.generateResponse() ?: ""
+                    trace("answered (${out.length} chars)"); out
+                } finally { try { s.close() } catch (x: Exception) {} }
             }
         } catch (e: Exception) { throw RuntimeException("on-device model error: " + e.message) }
     }

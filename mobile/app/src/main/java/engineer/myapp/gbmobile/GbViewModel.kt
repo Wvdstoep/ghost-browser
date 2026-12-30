@@ -120,7 +120,13 @@ class GbViewModel(app: Application) : AndroidViewModel(app) {
     // (so the operator/master can watch this device). Cleared on disconnect. Best-effort.
     @Volatile var logSink: ((String) -> Unit)? = null
 
+    /* Every line also waits here for the hub (MainActivity.startLogShipper -> POST /v1/device/log, kept on disk by
+       deviceLogStore), so the owner can read the phone's log from the hub at any time, crashes included. */
+    val logOutbox = java.util.concurrent.LinkedBlockingDeque<String>()
+
     fun log(line: String) {
+        logOutbox.offerLast("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $line")
+        while (logOutbox.size > 2000) logOutbox.pollFirst()
         val cur = logText.value ?: ""
         val next = (cur + line + "\n")
         logText.postValue(if (next.length > 12000) next.takeLast(12000) else next)

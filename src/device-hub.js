@@ -18,6 +18,7 @@
  * Returns the list of unmet requirements: empty means this device can do the job.
  */
 const { deviceProfileFor } = require("./deviceProfile");
+const logStore = require("./deviceLogStore");
 
 function missesFor(caps, need) {
   const c = caps || {};
@@ -257,7 +258,13 @@ function mountDeviceHub(app, authed) {
   app.post("/v1/device/log", authed, (req, res) => {
     const b = req.body || {};
     const d = dev(b.deviceId);
-    if (!d) return res.status(404).json({ error: "no device" });
+    /* Kept on disk as well (deviceLogStore): the in-memory ring dies with the hub, and a crash report sent at the
+       next app start arrives before the device has re-registered. An unregistered device that names itself is
+       still recorded; only a nameless line from an unknown device is refused. */
+    const lines = Array.isArray(b.lines) ? b.lines : (b.line != null ? [b.line] : []);
+    const name = (d && d.name) || String(b.name || '').trim();
+    if (name) logStore.append(name, lines);
+    if (!d) return name ? res.json({ ok: true, stored: lines.length }) : res.status(404).json({ error: "no device" });
     d.lastSeen = Date.now();
     const note = (l) => {
       pushLog(d, l);
@@ -268,6 +275,13 @@ function mountDeviceHub(app, authed) {
     if (Array.isArray(b.lines)) b.lines.forEach(note);
     else if (b.line != null) note(b.line);
     res.json({ ok: true, next: d.logSeq });
+  });
+
+  /* The kept logs: without ?device, every device that has one; with it, its last ?tail lines (default 500). */
+  app.get("/v1/device/logs", authed, (req, res) => {
+    const name = String(req.query.device || '').trim();
+    if (!name) return res.json({ devices: logStore.list() });
+    res.json({ device: logStore.safeName(name), lines: logStore.tail(name, req.query.tail) });
   });
 
   // In-process API for the scheduler: is there an online device of this owner that can run a job with

@@ -204,6 +204,17 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         b = ActivityMainBinding.inflate(layoutInflater)   // bare root FrameLayout (S6: UI is all Compose)
         setContentView(b.root)
         live = this
+        startLogShipper()
+        // The last run died inside the on-device model: say why and where, once (LlmCrashReport).
+        LlmCrashReport.takeReport(this)?.let { report ->
+            vm.log("! $report")
+            b.root.post {
+                try {
+                    android.app.AlertDialog.Builder(this).setTitle("Ghost Browser stopped last time")
+                        .setMessage(report + "\n\nPlease send a screenshot of this.").setPositiveButton("OK", null).show()
+                } catch (e: Exception) {}
+            }
+        }
         // Reopened only to give the ring a browser: step aside at once instead of covering what the owner is doing.
         if (intent?.getBooleanExtra("forRing", false) == true) {
             try { moveTaskToBack(true); overridePendingTransition(0, 0) } catch (e: Exception) {}
@@ -2381,6 +2392,29 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     /** Blocking cluster API call for the agent loop (must run OFF the UI thread). */
+    /** THE PHONE'S LOG ON THE HUB. Every 5 s the lines waiting in vm.logOutbox go to POST /v1/device/log (the hub keeps
+     *  them on disk per device: GET /v1/device/logs?device=<model>), with the phone's own Bearer key, so it works before
+     *  the control page has loaded (a crash report at startup) and never re-logs its own failures. A batch that did not
+     *  arrive goes back to the front and is sent again. */
+    @Volatile private var logShipperOn = false
+    private fun startLogShipper() {
+        if (logShipperOn) return
+        logShipperOn = true
+        Thread {
+            while (true) {
+                try { Thread.sleep(5000) } catch (e: InterruptedException) { return@Thread }
+                if (vm.clusterKey.isBlank() || vm.clusterUrl.isBlank() || vm.logOutbox.isEmpty()) continue
+                val batch = ArrayList<String>()
+                while (batch.size < 200) { batch.add(vm.logOutbox.pollFirst() ?: break) }
+                if (batch.isEmpty()) continue
+                val body = JSONObject().put("deviceId", vm.deviceToken).put("name", android.os.Build.MODEL)
+                    .put("lines", JSONArray(batch)).toString()
+                val out = try { apiAwait("POST", "/v1/device/log", body, 20) } catch (e: Exception) { "{\"error\":\"${e.message}\"}" }
+                if (!out.contains("\"ok\"")) { for (l in batch.asReversed()) vm.logOutbox.offerFirst(l); try { Thread.sleep(25000) } catch (e: InterruptedException) { return@Thread } }
+            }
+        }.apply { isDaemon = true; name = "gb-log-shipper" }.start()
+    }
+
     private fun apiAwait(method: String, path: String, body: String?, seconds: Long = 45): String {
         val id = "r${++agentReqSeq}_${System.nanoTime()}"
         val latch = CountDownLatch(1); agentApiWaiters[id] = latch
@@ -2860,7 +2894,8 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             return
         }
         val model = ModelCatalog.byId(vm.selectedModel)
-        val brain = LocalLlm(this, models.path(vm.selectedModel), model.family, model.maxTokens, greedy = model.trained)
+        val brain = LocalLlm(this, models.path(vm.selectedModel), model.family, model.maxTokens, greedy = model.trained,
+            trace = { step -> LlmCrashReport.crumb(this, "${model.id}: $step"); vm.log("· model ${model.id}: $step") })
         val steps = java.util.Collections.synchronizedList(mutableListOf<engineer.myapp.gb.shared.AssistantStep>())
         fun showLive(status: String) = runOnUiThread {
             val c = ASSIST.chat.value ?: return@runOnUiThread
@@ -2888,7 +2923,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 else AgentCore.run(host)
             }
             catch (e: Throwable) { status = "error"; if (reply.isBlank()) reply = "The on-device model stopped: ${e.message}" }
-            finally { try { brain.close() } catch (e: Exception) {} }
+            finally { try { brain.close() } catch (e: Exception) {}; LlmCrashReport.idle(this) }
             runOnUiThread {
                 val c = ASSIST.chat.value
                 if (c != null) ASSIST.chat.value = c.copy(live = null, turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant",
@@ -5079,7 +5114,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         (b.root as ViewGroup).addView(w, 1, 1)   // 1x1, effectively hidden
         ctrlWeb = w
         w.loadUrl(vm.clusterUrl)
-        vm.logSink = { line -> pushLog(line) }
+        // The log now reaches the hub through startLogShipper (direct, batched, kept on disk), not this page.
     }
 
     private fun isClusterOrigin(url: String?): Boolean {

@@ -224,7 +224,7 @@ describe('the trained model is driven the way it was trained', () => {
   });
   it('only the trained model takes the student path, with 4096 tokens and greedy decoding', () => {
     expect(cat).toMatch(/maxTokens = 4096, trained = true/);
-    expect(main).toMatch(/LocalLlm\(this, models\.path\(vm\.selectedModel\), model\.family, model\.maxTokens, greedy = model\.trained\)/);
+    expect(main).toMatch(/LocalLlm\(this, models\.path\(vm\.selectedModel\), model\.family, model\.maxTokens, greedy = model\.trained,/);
     expect(main).toMatch(/if \(model\.trained\) reply = runStudent\(brain, text, vm\.currentProfile\.value \?: "default", host\)\n\s+else AgentCore\.run\(host\)/);
     expect(llm).toMatch(/setTopK\(1\)\.setTemperature\(0\.0f\)/);
     expect(llm).toMatch(/\.setMaxTokens\(maxTokens\)/);
