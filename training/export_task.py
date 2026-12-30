@@ -41,7 +41,9 @@ REF_TASK_URL = ("https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/r
                 "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task")
 
 
-PREFILL_LENS = (8, 64, 128, 256, 512, 1280)
+# The official file's lengths plus 2048/4096: the phone runs the hub's student prompt (system + catalogue + goal +
+# the newest page or numbered list), ~1,500-3,500 tokens, the window the model was TRAINED in (max-len 4096).
+PREFILL_LENS = (8, 64, 128, 256, 512, 1280, 2048, 4096)
 
 
 def say(s):
@@ -116,7 +118,7 @@ def model_size(base):
     return (m.group(1) + "b") if m else ""
 
 
-def to_tflite(merged, work, prefill=1280, kv=1280, quantize="dynamic_int8", base="Qwen/Qwen2.5-0.5B-Instruct"):
+def to_tflite(merged, work, prefill=4096, kv=4096, quantize="dynamic_int8", base="Qwen/Qwen2.5-0.5B-Instruct"):
     """The merged Qwen2.5-0.5B -> a .tflite via the LiteRT/AI-Edge Torch generative Qwen converter.
 
     Invoked as a module so we track whatever the installed version exposes. The flag names below match
@@ -264,8 +266,8 @@ def main():
     ap.add_argument("--token", default=os.environ.get("GB_TOKEN", ""))
     ap.add_argument("--work", default=os.path.abspath("gb-task-work"), help="scratch: merged model, tflite, ref tokenizer")
     ap.add_argument("--out", default="", help="the .task to write (default <work>/gb-agent.task)")
-    ap.add_argument("--prefill", type=int, default=1280)
-    ap.add_argument("--kv", type=int, default=1280)
+    ap.add_argument("--prefill", type=int, default=4096)
+    ap.add_argument("--kv", type=int, default=4096, help="KV cache = the context the phone gets; 4096 = the training window")
     ap.add_argument("--quantize", default="dynamic_int8", choices=["none", "fp16", "dynamic_int8"])
     ap.add_argument("--ref-task-url", default=REF_TASK_URL)
     args = ap.parse_args()

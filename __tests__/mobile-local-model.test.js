@@ -190,3 +190,44 @@ describe('Re-download downloads again', () => {
     expect(start).toMatch(/if \(settingsUi\.modelProgress\.value in 0\.\.100\) \{ vm\.log\("● a model download is already running"\); return \}/);
   });
 });
+
+describe('the trained model is driven the way it was trained', () => {
+  /* Owner 2026-12-30: "it gives unrelated respons and its not doing the job". The phone sent AgentCore's prompt (other
+     tool names, {"reply"}, 1024 tokens, sampled); the model was trained on the hub's localPrompt.js/student.js turns. */
+  const sp = fs.readFileSync(path.join(__dirname, '..', 'mobile', 'shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'StudentPrompt.kt'), 'utf8').replace(/\r\n/g, '\n');
+  const lp = fs.readFileSync(path.join(__dirname, '..', 'src', 'localPrompt.js'), 'utf8');
+  const llm = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'LocalLlm.kt');
+  const cat = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
+  it('the system prompt is localPrompt.systemFor word for word', () => {
+    for (const line of ['You act inside a real browser that is already signed in. You see a page by calling look, which',
+      'numbers everything clickable; you act by those numbers, and they are only valid until the page',
+      'changes. When you are not sure what is on screen, look again.', 'Answer with exactly one JSON object and nothing else:']) {
+      expect(lp).toContain(line);
+      expect(sp).toContain(line);
+    }
+    expect(sp).toMatch(/"You are Ghost Browser working as \$role" \+ \(if \(site\.isNotBlank\(\)\) " in the \$site profile" else ""\) \+ "\."/);
+  });
+  it('the user message and its windows are userFor / observedOf', () => {
+    expect(lp).toMatch(/return `GOAL: \$\{goal\}\\n\\nSEEN SO FAR:\\n\$\{seen\.join\('\\n'\) \|\| '- nothing yet'\}`/);
+    expect(sp).toMatch(/"GOAL: \$goal\\n\\nSEEN SO FAR:\\n" \+ \(if \(seen\.isEmpty\(\)\) "- nothing yet"/);
+    expect(sp).toMatch(/const val MAX_OBS = 600/); expect(sp).toMatch(/const val MAX_MARKS = 6000/);
+    expect(sp).toMatch(/const val MAX_CONTENT = 6000/); expect(sp).toMatch(/const val MAX_HISTORY = 6/);
+    expect(sp).toMatch(/val OBSERVE = setOf\("read", "open", "look", "click", "scroll", "note", "blocked"\)/);
+  });
+  it('every catalogue line is a tool the phone runs, and finish ends the job', () => {
+    for (const t of ['look', 'read', 'click_text', 'run_script', 'press_key', 'wait_for', 'open', 'click', 'type', 'scroll', 'back', 'current_url', 'google', 'dig', 'note']) {
+      expect(sp).toMatch(new RegExp(`"${t}\\(`));
+      expect(main).toMatch(new RegExp(`"${t}" -> `));
+    }
+    expect(main).toMatch(/if \(name == "finish"\) return a\.optString\("summary"\)/);
+    expect(main).toMatch(/else -> StudentPrompt\.Obs\("blocked", "refused \$name — this phone does not have it"\)/);
+  });
+  it('only the trained model takes the student path, with 4096 tokens and greedy decoding', () => {
+    expect(cat).toMatch(/maxTokens = 4096, trained = true/);
+    expect(main).toMatch(/LocalLlm\(this, models\.path\(vm\.selectedModel\), model\.family, model\.maxTokens, greedy = model\.trained\)/);
+    expect(main).toMatch(/if \(model\.trained\) reply = runStudent\(brain, text, vm\.currentProfile\.value \?: "default", host\)\n\s+else AgentCore\.run\(host\)/);
+    expect(llm).toMatch(/setTopK\(1\)\.setTemperature\(0\.0f\)/);
+    expect(llm).toMatch(/\.setMaxTokens\(maxTokens\)/);
+  });
+});
+

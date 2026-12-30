@@ -36,8 +36,14 @@ describe('export_task.py tells the converter the model size', () => {
   it('converts with the same prefill lengths as the official litert-community .task', () => {
     /* The first .task on the phone had only prefill_1280 (every prompt padded to 1280) and answered garbage;
        the official file that runs fine has 8/64/128/256/512/1280. */
-    expect(src).toMatch(/PREFILL_LENS = \(8, 64, 128, 256, 512, 1280\)/);
+    expect(src).toMatch(/PREFILL_LENS = \(8, 64, 128, 256, 512, 1280, 2048, 4096\)/);
     expect(src).toMatch(/for n in PREFILL_LENS:\n\s+if n <= kv:\n\s+cmd \+= \["--prefill_seq_lens", str\(n\)\]/);
     expect(src).not.toMatch(/"--prefill_seq_lens", str\(prefill\)/);
+  });
+
+  it('converts with the 4096-token window the model was trained in', () => {
+    /* 2026-12-30: the phone runs the hub's student prompt (~1,500-3,500 tokens); a 1280 cache cut it off. */
+    expect(src).toMatch(/ap\.add_argument\("--kv", type=int, default=4096/);
+    expect(src).toMatch(/def to_tflite\(merged, work, prefill=4096, kv=4096,/);
   });
 });

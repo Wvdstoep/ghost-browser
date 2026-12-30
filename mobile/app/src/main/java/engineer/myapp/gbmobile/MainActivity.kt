@@ -48,6 +48,7 @@ import engineer.myapp.gb.shared.DeviceOpt
 import engineer.myapp.gb.shared.ToolSpec
 import engineer.myapp.gbmobile.ui.GbTheme
 import engineer.myapp.gb.shared.RunSheet
+import engineer.myapp.gb.shared.StudentPrompt
 
 /**
  * GB Mobile — Ghost Browser as a real on-device browser (MVVM). A true multi-tab browser: each tab is
@@ -2085,6 +2086,124 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     }
 
     /** What this phone brings to the shared agent: its name, its tools, its tab, its role, its model. */
+    /* ── THE TRAINED ON-DEVICE MODEL, DRIVEN THE WAY IT WAS TRAINED ─────────────────────────────────────────────────
+     * gb-agent learned from the hub's turns (src/localPrompt.js + student.js): one {"tool","args"} per turn, the hub's
+     * tool names, "GOAL / SEEN SO FAR" with the newest numbered list or page in full, finish(summary) to end. Each tool
+     * below runs on THIS phone's browser and records its observation the way agent.js journals it (kind, one-line text,
+     * the numbered list as marks or what the tool reported as content), so the model sees what the teacher saw. */
+    @Volatile private var studentLabels: List<String> = emptyList()
+
+    private fun runStudent(brain: LocalLlm, goal: String, site: String, host: AgentHost): String {
+        val system = StudentPrompt.systemFor("general", site)
+        val seen = mutableListOf<StudentPrompt.Obs>()
+        repeat(StudentPrompt.MAX_TURNS) {
+            val answer = brain.chat(system, StudentPrompt.userFor(goal, seen))
+            val call = StudentPrompt.parseCall(answer) ?: return answer.trim().ifBlank { "(no answer from the on-device model)" }
+            val (name, argsJson) = call
+            val a = try { JSONObject(argsJson) } catch (e: Exception) { JSONObject() }
+            if (name == "finish") return a.optString("summary").ifBlank { "(finished without a summary)" }
+            host.pushToolCall(name, argsJson)
+            val obs = try { studentTool(name, a) } catch (e: Exception) { StudentPrompt.Obs("blocked", "$name failed: ${e.message}".take(300)) }
+            host.pushToolResult(name, (obs?.let { o -> o.text + (o.marks ?: o.content)?.let { "\n" + it }.orEmpty() } ?: "done").take(400))
+            if (obs != null) seen.add(obs)
+        }
+        return "(stopped after ${StudentPrompt.MAX_TURNS} steps — ask me to continue)"
+    }
+
+    /** A JS string result (evaluateJavascript hands back JSON) as plain text. */
+    private fun jsText(v: String): String = try { (org.json.JSONTokener(v).nextValue() as? String) ?: v } catch (e: Exception) { v }
+
+    private fun studentPressKey(key: String) {
+        evalGb("(function(k){var el=document.activeElement||document.body;['keydown','keypress','keyup'].forEach(function(t){" +
+            "el.dispatchEvent(new KeyboardEvent(t,{key:k,code:k,bubbles:true}))});if(k==='Enter'&&el&&el.form){try{el.form.requestSubmit?" +
+            "el.form.requestSubmit():el.form.submit()}catch(e){}}return 'ok'})(" + JSONObject.quote(key) + ")")
+    }
+
+    /** look(): the numbered list, 1-based like the hub's ("[6] a — \"Global Feed\" @ (87,236)"). */
+    private fun studentLook(): StudentPrompt.Obs {
+        waitSettle(4000)
+        val arr = try { JSONArray(evalGb("window.__gb.mark(false)")) } catch (e: Exception) { JSONArray() }
+        val labels = ArrayList<String>(); val lines = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val label = o.optString("text").ifBlank { o.optString("label") }.replace(Regex("\\s+"), " ").trim().take(80)
+            labels.add(label)
+            val cx = (o.optDouble("x", 0.0) + o.optDouble("w", 0.0) / 2).toInt(); val cy = (o.optDouble("y", 0.0) + o.optDouble("h", 0.0) / 2).toInt()
+            lines.append("[${i + 1}] ${o.optString("tag").lowercase()} — \"$label\" @ ($cx,$cy)\n")
+        }
+        studentLabels = labels
+        val title = jsText(evalGb("document.title")).ifBlank { lastUrl }
+        return StudentPrompt.Obs("look", "$title — ${labels.size} things to click", marks = lines.toString().trimEnd())
+    }
+
+    /** google(query): the results as agent.js observes them; the step text is the same one-line summary. */
+    private fun studentGoogle(q: String): StudentPrompt.Obs {
+        navigate("https://www.google.com/search?hl=en&num=10&q=" + java.net.URLEncoder.encode(q, "UTF-8"))
+        waitSettle(6000)
+        val raw = jsText(evalGb("(function(){var out=[];document.querySelectorAll('a h3').forEach(function(h){var a=h.closest('a');" +
+            "if(!a||!a.href)return;var box=a.closest('div.g,div.MjjYud,div[data-hveid]')||a.parentElement;var t=box?(box.innerText||''):'';" +
+            "var sn=t.replace(h.innerText,'').replace(/\\s+/g,' ').trim().slice(0,240);var src='';try{src=new URL(a.href).hostname.replace(/^www\\./,'')}catch(e){}" +
+            "out.push({title:h.innerText.trim(),url:a.href,snippet:sn,source:src})});" +
+            "return JSON.stringify({results:out.slice(0,10),consent:/consent\\.google|before you continue/i.test(location.href+' '+document.title)})})()"))
+        val j = try { JSONObject(raw) } catch (e: Exception) { JSONObject() }
+        if (j.optBoolean("consent")) return StudentPrompt.Obs("read", "google \"$q\" — SEARCH DID NOT RUN: Google asked for consent", content = "Google showed its consent page; the search did not run.")
+        val rs = j.optJSONArray("results") ?: JSONArray()
+        if (rs.length() == 0) return StudentPrompt.Obs("read", "google \"$q\" — 0 result(s)", content = "Nothing came back for \"$q\". Try different words, or fewer of them.")
+        val list = (0 until rs.length()).mapNotNull { rs.optJSONObject(it) }.mapIndexed { i, x ->
+            "[${i + 1}] ${x.optString("title")}" + (if (x.optString("source").isNotBlank()) "  (${x.optString("source")})" else "") +
+                "\n    ${x.optString("url")}\n    ${x.optString("snippet")}"
+        }.joinToString("\n\n")
+        return StudentPrompt.Obs("read", "google \"$q\" — ${rs.length()} result(s)", content = "${rs.length()} result(s) for \"$q\":\n\n$list" +
+            "\n\nUse dig on the ones worth reading properly — pass the address EXACTLY as listed here, never one you compose. A snippet is Google's summary, not the page.")
+    }
+
+    /** One trained tool on this phone. Null = the hub journals nothing the model sees for it (not in traceset.OBSERVE). */
+    private fun studentTool(name: String, a: JSONObject): StudentPrompt.Obs? = when (name) {
+        "open" -> { val u = navigate(a.optString("url")); StudentPrompt.Obs("open", u.ifBlank { a.optString("url") }) }
+        "read" -> { waitSettle(4000); val t = jsText(evalGb("window.__gb.text()")); StudentPrompt.Obs("read", "read the page (${t.length} characters)", content = StudentPrompt.readContent(lastUrl, t)) }
+        "look" -> studentLook()
+        "click" -> {
+            val i = a.optInt("index", 0); val label = studentLabels.getOrNull(i - 1).orEmpty()
+            val r = nativeTapFromCoords(evalGb("window.__gb.coords(${i - 1})"))
+            if (r.contains("\"err")) StudentPrompt.Obs("blocked", "click [$i] failed: ${r.take(120)}")
+            else { Thread.sleep(800); waitSettle(5000); StudentPrompt.Obs("click", "[$i] $label" + a.optString("why").let { if (it.isBlank()) "" else " — $it" }) }
+        }
+        "type" -> {
+            evalGb("window.__gb.type(${a.optInt("index", 0) - 1}," + JSONObject.quote(a.optString("text")) + ")")
+            if (a.optBoolean("submit")) { studentPressKey("Enter"); Thread.sleep(800); waitSettle(6000) }
+            null
+        }
+        "scroll" -> {
+            val up = a.optString("direction").equals("up", true); val amt = a.optInt("amount", 0).let { if (it > 0) it else 700 }
+            evalGb("window.__gb.scroll(${if (up) -amt else amt})"); Thread.sleep(700)
+            StudentPrompt.Obs("scroll", if (up) "scrolled up" else "scrolled down")
+        }
+        "back" -> { runOnUiThread { val w = cmdTarget(); if (w.canGoBack()) w.goBack() }; Thread.sleep(1200); waitSettle(6000); StudentPrompt.Obs("open", lastUrl) }
+        "press_key" -> { studentPressKey(a.optString("key")); Thread.sleep(500); null }
+        "click_text" -> {
+            val r = nativeTapFromCoords(evalGb("window.__gb.coordsText(" + JSONObject.quote(a.optString("text")) + ",0)"))
+            if (r.contains("\"err")) StudentPrompt.Obs("blocked", "click_text \"${a.optString("text").take(60)}\" found nothing")
+            else { Thread.sleep(800); waitSettle(5000); StudentPrompt.Obs("click", "\"${a.optString("text").take(80)}\"") }
+        }
+        "wait_for" -> {
+            val want = a.optString("text").lowercase(); val gone = a.optBoolean("gone")
+            val until = System.currentTimeMillis() + a.optInt("seconds", 10).coerceIn(1, 30) * 1000L
+            var ok = false
+            while (System.currentTimeMillis() < until) { if (jsText(evalGb("window.__gb.text()")).lowercase().contains(want) != gone) { ok = true; break }; Thread.sleep(700) }
+            if (ok) null else StudentPrompt.Obs("blocked", "wait_for \"${a.optString("text").take(60)}\" timed out")
+        }
+        "current_url" -> null
+        "google" -> studentGoogle(a.optString("query"))
+        "dig" -> {
+            val u = navigate(a.optString("url")); waitSettle(5000)
+            val t = jsText(evalGb("window.__gb.text()")); val title = jsText(evalGb("document.title"))
+            StudentPrompt.Obs("read", "read $u (${t.length} characters)", content = "$title\n$u\n\n$t")
+        }
+        "note" -> StudentPrompt.Obs("note", a.optString("text"))
+        "run_script" -> { evalGb(a.optString("script")); null }
+        else -> StudentPrompt.Obs("blocked", "refused $name — this phone does not have it")
+    }
+
     private fun phoneHost(brain: Llm, roleName: String): AgentHost = object : AgentHost {
         override val deviceNoun = "phone"
         override fun tools() = agentToolCatalogue()
@@ -2740,7 +2859,8 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 "The on-device model is switched on, but $modelLabel is not downloaded on this phone yet. Download it in Settings ▸ AI model, or switch the on-device model off to use your cluster's model.", System.currentTimeMillis(), status = "blocked"))
             return
         }
-        val brain = LocalLlm(this, models.path(vm.selectedModel), ModelCatalog.byId(vm.selectedModel).family)
+        val model = ModelCatalog.byId(vm.selectedModel)
+        val brain = LocalLlm(this, models.path(vm.selectedModel), model.family, model.maxTokens, greedy = model.trained)
         val steps = java.util.Collections.synchronizedList(mutableListOf<engineer.myapp.gb.shared.AssistantStep>())
         fun showLive(status: String) = runOnUiThread {
             val c = ASSIST.chat.value ?: return@runOnUiThread
@@ -2762,7 +2882,11 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         }
         agentExec.execute {
             var status = "done"
-            try { AgentCore.run(host) }
+            try {
+                // The trained model speaks the protocol it was trained on (StudentPrompt); the stock models keep AgentCore's.
+                if (model.trained) reply = runStudent(brain, text, vm.currentProfile.value ?: "default", host)
+                else AgentCore.run(host)
+            }
             catch (e: Throwable) { status = "error"; if (reply.isBlank()) reply = "The on-device model stopped: ${e.message}" }
             finally { try { brain.close() } catch (e: Exception) {} }
             runOnUiThread {
