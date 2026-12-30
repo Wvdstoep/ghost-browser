@@ -3971,6 +3971,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         settingsUi.useLocal.value = vm.useLocal
         settingsUi.modelLabels.value = ModelCatalog.models.map { it.label }
         settingsUi.modelIndex.value = ModelCatalog.models.indexOfFirst { it.id == vm.selectedModel }.coerceAtLeast(0)
+        settingsUi.customUrl.value = vm.customUrl
         refreshSettingsModel()
         settingsUi.endpoint.value = vm.endpoint; settingsUi.apiKey.value = vm.apiKey; settingsUi.ollamaModel.value = vm.model; settingsUi.hfToken = vm.hfToken
         settingsUi.themeMode.value = vm.themeMode
@@ -4193,6 +4194,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         onSetUseLocal = { vm.useLocal = it; settingsUi.useLocal.value = it },
         onSelectModelIndex = { i -> settingsUi.modelIndex.value = i; vm.selectedModel = ModelCatalog.models.getOrElse(i) { ModelCatalog.models[0] }.id; refreshSettingsModel() },
         onDownloadModel = { startModelDownload(settingsUi.modelIndex.value) },
+        onSetCustomModelUrl = { u -> vm.customUrl = u; settingsUi.customUrl.value = u },
         onSaveOllama = { ep, ak, m, hf ->
             vm.endpoint = ep.trim(); vm.apiKey = ak.trim(); vm.model = m.trim(); vm.hfToken = hf.trim()
             settingsUi.endpoint.value = vm.endpoint; settingsUi.apiKey.value = vm.apiKey; settingsUi.ollamaModel.value = vm.model; settingsUi.hfToken = vm.hfToken

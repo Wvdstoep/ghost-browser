@@ -107,6 +107,10 @@ class LocalModelUi {
     val index = mutableStateOf(0)
     val status = mutableStateOf("not downloaded")
     val progress = mutableStateOf(-1)
+    /* "Custom" picked: the .task URL the Download button fetches. Before 2026-12-30 the phone had no field for
+       it at all, so Custom could never download anything. */
+    val isCustom = mutableStateOf(false)
+    val customUrl = mutableStateOf("")
     // Device memory, so the owner can see why a model loops or will not load (-1 = unknown / not a phone). 2026-12-27.
     val freeMemMb = mutableStateOf(-1)
     val totalMemMb = mutableStateOf(-1)
@@ -139,6 +143,7 @@ class SettingsHandlers(
     val onSetUseLocal: ((Boolean) -> Unit)? = null,
     val onSelectLocalModel: ((Int) -> Unit)? = null,
     val onDownloadLocalModel: (() -> Unit)? = null,
+    val onSetCustomModelUrl: ((String) -> Unit)? = null,
     /* Bearer keys for scripts and other machines - the web console's sheet; null elsewhere. */
     val onOpenApiTokens: (() -> Unit)? = null,
     val onOpenMcpSetup: (() -> Unit)? = null,
@@ -475,6 +480,11 @@ private fun ModelSection(ui: AiModelUi, act: AiModelActions, local: LocalModelUi
             Spacer(Modifier.height(8.dp))
             if (local.labels.value.isNotEmpty() && h.onSelectLocalModel != null) {
                 SPick(local.labels.value, local.labels.value.getOrElse(local.index.value) { "" }) { picked -> h.onSelectLocalModel.invoke(local.labels.value.indexOf(picked).coerceAtLeast(0)) }
+            }
+            if (local.isCustom.value && h.onSetCustomModelUrl != null) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(local.customUrl.value, { local.customUrl.value = it; h.onSetCustomModelUrl.invoke(it.trim()) },
+                    label = { Text("Model .task URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {

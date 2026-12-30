@@ -47,6 +47,7 @@ class SettingsUi {
     val modelIndex = mutableStateOf(0)
     val modelStatus = mutableStateOf("not downloaded")
     val modelProgress = mutableStateOf(-1)   // -1 hidden, else 0..100
+    val customUrl = mutableStateOf("")        // the .task URL for the Custom model
     val endpoint = mutableStateOf(""); val apiKey = mutableStateOf(""); val ollamaModel = mutableStateOf(""); var hfToken = ""
     val ollamaModels = mutableStateOf<List<String>>(emptyList())   // fetched from the endpoint
     val ollamaBusy = mutableStateOf(false)
@@ -91,6 +92,7 @@ class SettingsActions(
     val onSetUseLocal: (Boolean) -> Unit,
     val onSelectModelIndex: (Int) -> Unit,
     val onDownloadModel: () -> Unit,
+    val onSetCustomModelUrl: (String) -> Unit = {},
     val onSaveOllama: (endpoint: String, apiKey: String, model: String, hfToken: String) -> Unit,
     val onFetchModels: (endpoint: String, apiKey: String) -> Unit,
     val onPullClusterConfig: () -> Unit,

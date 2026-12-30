@@ -891,6 +891,8 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
     local.index.value = ui.modelIndex.value
     local.status.value = ui.modelStatus.value
     local.progress.value = ui.modelProgress.value
+    local.isCustom.value = engineer.myapp.gbmobile.ModelCatalog.models.getOrNull(ui.modelIndex.value)?.id == "custom"
+    local.customUrl.value = ui.customUrl.value
     // Free/total device RAM, so the model section can show why a model loops or will not load (owner 2026-12-27).
     runCatching {
         val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -911,6 +913,7 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
             onSetTheme = { dark -> sa.onSetTheme(if (dark) 0 else 1) }, onClearLog = sa.onClearLog,
             aiModel = act.aiModel,
             onSetUseLocal = sa.onSetUseLocal, onSelectLocalModel = sa.onSelectModelIndex, onDownloadLocalModel = sa.onDownloadModel,
+            onSetCustomModelUrl = sa.onSetCustomModelUrl,
             onAllowOverlay = sa.onAllowOverlay, onAllowBattery = sa.onAllowBattery,
             onOpenAppControl = sa.onOpenAppControl,
             onOpenWakeClaude = sa.onOpenWakeClaude,

@@ -158,3 +158,23 @@ describe('the trained agent model is one tap on the phone', () => {
     expect(first).toMatch(/"chatml"/);
   });
 });
+
+describe('Custom on-device model has a URL field', () => {
+  /* Owner 2026-12-30: "when i select custom i dont get a form to fill in the url". vm.customUrl was read by
+     the download but nothing on any screen ever set it, so Custom always said "paste a .task URL". */
+  const shared = fs.readFileSync(path.join(__dirname, '..', 'mobile', 'shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'SettingsShared.kt'), 'utf8').replace(/\r\n/g, '\n');
+  const shell = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ui', 'AppShell.kt');
+  it('the shared Settings page shows a URL field when Custom is picked and reports every edit', () => {
+    expect(shared).toMatch(/if \(local\.isCustom\.value && h\.onSetCustomModelUrl != null\) \{[\s\S]{0,200}OutlinedTextField\(local\.customUrl\.value, \{ local\.customUrl\.value = it; h\.onSetCustomModelUrl\.invoke\(it\.trim\(\)\) \}/);
+  });
+  it('the phone marks Custom by its catalog id and fills the saved URL back in', () => {
+    expect(shell).toMatch(/local\.isCustom\.value = engineer\.myapp\.gbmobile\.ModelCatalog\.models\.getOrNull\(ui\.modelIndex\.value\)\?\.id == "custom"/);
+    expect(shell).toMatch(/local\.customUrl\.value = ui\.customUrl\.value/);
+    expect(shell).toMatch(/onSetCustomModelUrl = sa\.onSetCustomModelUrl/);
+  });
+  it('an edit lands in vm.customUrl, the value the download reads', () => {
+    expect(main).toMatch(/onSetCustomModelUrl = \{ u -> vm\.customUrl = u; settingsUi\.customUrl\.value = u \}/);
+    expect(main).toMatch(/val url = if \(m\.id == "custom"\) vm\.customUrl else m\.url/);
+    expect(main).toMatch(/settingsUi\.customUrl\.value = vm\.customUrl/);
+  });
+});
