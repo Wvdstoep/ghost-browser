@@ -41,6 +41,9 @@ REF_TASK_URL = ("https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/r
                 "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task")
 
 
+PREFILL_LENS = (8, 64, 128, 256, 512, 1280)
+
+
 def say(s):
     print(f"  {s}", flush=True)
 
@@ -140,7 +143,12 @@ def to_tflite(merged, work, prefill=1280, kv=1280, quantize="dynamic_int8", base
     say(f"converting to tflite via {mod} (quantize={quantize}, prefill={prefill}, kv={kv})")
     cmd = [sys.executable, "-m", mod,
            "--checkpoint_path", merged, "--output_path", work, "--output_name_prefix", "gb-agent",
-           "--prefill_seq_lens", str(prefill), "--kv_cache_max_len", str(kv), "--quantize", quantize]
+           "--kv_cache_max_len", str(kv), "--quantize", quantize]
+    # The official litert-community Qwen .task carries prefill signatures 8/64/128/256/512/1280; ours had only
+    # 1280, so the phone padded every prompt to 1280 (2026-12-30: garbage on the phone). Same lengths as theirs.
+    for n in PREFILL_LENS:
+        if n <= kv:
+            cmd += ["--prefill_seq_lens", str(n)]
     # The qwen converter builds a 3B model (36 layers) unless told the size; a 0.5B checkpoint then
     # fails with KeyError 'model.layers.24...'. Pass the size of OUR base when the converter has the flag.
     size = model_size(base)

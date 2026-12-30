@@ -32,4 +32,12 @@ describe('export_task.py tells the converter the model size', () => {
     expect(src).toMatch(/os\.replace\(tmp, out_task\)/);
     expect(src).toMatch(/bundle\(tflite, tokenizer, out_task, os\.path\.join\(work, "ref\.task"\)\)/);
   });
+
+  it('converts with the same prefill lengths as the official litert-community .task', () => {
+    /* The first .task on the phone had only prefill_1280 (every prompt padded to 1280) and answered garbage;
+       the official file that runs fine has 8/64/128/256/512/1280. */
+    expect(src).toMatch(/PREFILL_LENS = \(8, 64, 128, 256, 512, 1280\)/);
+    expect(src).toMatch(/for n in PREFILL_LENS:\n\s+if n <= kv:\n\s+cmd \+= \["--prefill_seq_lens", str\(n\)\]/);
+    expect(src).not.toMatch(/"--prefill_seq_lens", str\(prefill\)/);
+  });
 });
