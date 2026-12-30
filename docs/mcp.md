@@ -79,3 +79,43 @@ Set a real shop-currency retail price, a unique SKU and stock quantity based on 
 AliExpress prices, variants, availability, shipping and fulfillment must be checked separately.
 Product A's normal publication approval applies before the product goes live. Neither connector
 places supplier orders or sets up automatic fulfillment.
+
+## Replays: do a job once, repeat it with other inputs
+
+Every job driven with the `browser_` tools is recorded (kept 14 days, never a password). `replay_save` turns it into a replay:
+
+1. Do the job once. `replay_save` with `preview: true` shows the numbered steps.
+2. Save it with a name and its inputs. An input is a value that was typed or opened, e.g. `{"name": "city", "example": "Hilversum"}`. A click on "the first result" goes in `byPosition`.
+3. `replay_run` with other inputs. No model is involved.
+
+Any later session on this connector or on the my-app.engineer connector sees it: `replay_list`, a note when a browser is opened, and a note when its site is reached.
+
+What a run answers:
+
+| state | meaning |
+|---|---|
+| `done` | every step was done; `result` is what the pages said |
+| `done_with_doubts` | the steps ran, but the outcome looks wrong (e.g. the page is the one from the recording) |
+| `waiting_to_send` | everything is filled in; the next step posts, sends, joins or buys. `replay_run` with the `runId` and `send: true` does it |
+| `failed` | `failedStep`, `reason` (`not_found`, `signed_out`, `human_check`, `refused`), the page as it is, and a session that is still open |
+
+A stopped run goes on with its `runId`. If the site changed, finish by hand in the same session and call `replay_save` with that `sessionId` and the `replayId`: the replay is repaired.
+
+The same inputs are never sent twice unless `again: true` is given.
+
+### Tables, whole lists, many inputs
+
+- `fields` on `replay_save` makes a run return rows. Each field is a name and the value exactly as the recorded page showed it. Where it stands is learned from that, and a save is refused when the example cannot be found again.
+- `list: true`: the fields are one row of a list on one page; every row comes back.
+- `repeat: {"from": 3, "to": 4, "max": 10}`: do those steps for every item of the list, not only the one opened in the recording. Never possible with a step that sends.
+- `runs` on `replay_run`: up to 25 sets of inputs, one after the other, one table without doubles.
+
+### On a schedule
+
+`replay_schedule` runs a job every day at a time or every few hours. The first run learns what is there. After that the owner gets a phone notification only for new rows, or once when the job stopped working.
+
+### Phone apps
+
+Work with the `app_` tools is recorded from the first `app_open`, whose answer gives the `sessionId` for `replay_save`. App control's own limits stay: only allowed apps, not while the phone is locked, and a run stops when another app comes to the front. An input that is a name to tap (a person in a chat list) is only matched by that name.
+
+The phone, desktop and web app show the replays under Flows, Replays: fill in the inputs and press Run.

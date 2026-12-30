@@ -3436,6 +3436,12 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             onSave = { host, key, model -> agentExec.execute { aiModelSave(host, key, model) } },
             onSaveBackups = { backups -> agentExec.execute { aiModelSaveBackups(backups) } },
         ),
+        hubCall = { method, path, body ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (vm.clusterKey.isBlank()) "{\"error\":\"Sign in first (Settings, Account & sync).\"}"
+                else try { ringHttp(method, path, body, 90000).second } catch (e: Exception) { "{\"error\":\"The hub did not answer. Try again in a moment.\"}" }
+            }
+        },
         onLoadActionRecordings = {
             if (vm.clusterUrl.trim().isNotEmpty()) apiCall("GET", "/v1/route-cards", null, "action_recordings")
             else shellUi.recordingsError.value = "Connect to your cluster to load recordings."

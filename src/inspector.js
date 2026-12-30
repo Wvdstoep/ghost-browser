@@ -620,6 +620,17 @@ async function bringIntoView(page, target) {
   const vw = await num(() => window.innerWidth, 1280);
   if (!(target.y < 40 || target.y > vh - 40)) return target;
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+  /*
+   * ALREADY ON THE SCREEN, NEAR ITS EDGE (2026-12-30): a control in the top or bottom 40 px of a page that cannot
+   * scroll that way (a top bar, Facebook's header) was "brought to the middle" by assumption, and the click landed
+   * mid-screen on something else. What is at the spot is held on to, and how far it really moved is read back.
+   */
+  let held = null;
+  if (target.y >= 0 && target.y <= vh) {
+    try {
+      held = await page.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y); if (!e || e.tagName === 'IFRAME' || e === document.documentElement || e === document.body) return null; window.__gbHeld = e; return { top: e.getBoundingClientRect().top }; }, { x: target.x, y: target.y });
+    } catch { held = null; }
+  }
   try { await page.mouse.move(clamp(target.x, 5, vw - 5), clamp(target.y, 60, vh - 60), { steps: 4 }); } catch { /* the wheel still turns */ }
   await page.mouse.wheel(0, target.y - Math.round(vh / 2));
   await new Promise((r) => setTimeout(r, 500));
@@ -628,7 +639,11 @@ async function bringIntoView(page, target) {
     try { box = await page.locator(`[id="${String(target.id).replace(/["\\]/g, '\\$&')}"]`).first().boundingBox({ timeout: 2000 }); } catch { box = null; }
   }
   if (box && box.width > 0) { target.x = Math.round(box.x + box.width / 2); target.y = Math.round(box.y + box.height / 2); }
-  else target.y = Math.round(vh / 2);
+  else {
+    let top = null;
+    if (held && Number.isFinite(held.top)) { try { top = await page.evaluate(() => { const e = window.__gbHeld; window.__gbHeld = null; return e && e.isConnected ? { top: e.getBoundingClientRect().top } : null; }); } catch { top = null; } }
+    target.y = top && Number.isFinite(top.top) ? Math.round(target.y + top.top - held.top) : Math.round(vh / 2);
+  }
   return target;
 }
 

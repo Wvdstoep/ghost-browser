@@ -149,6 +149,8 @@ class ShellActions(
     val aiModel: engineer.myapp.gb.shared.AiModelActions,
     val onLoadFlows: () -> Unit,
     val onLoadActionRecordings: () -> Unit,
+    /** One call to the hub with this phone's own sign-in; the answer's text, also when it is an error. */
+    val hubCall: suspend (method: String, path: String, body: String?) -> String,
     val onRunFlow: (String, String) -> Unit,
     val onCreateFlow: (String, String) -> Unit,
     val onCreateSecurityFlow: (String, String, String, String) -> Unit,
@@ -305,7 +307,7 @@ fun AppShell(shell: ShellUi, act: ShellActions, webHolder: FrameLayout, settings
                     "flows" -> {
                         var sub by remember { mutableStateOf(0) }   // 0 = Automations, 1 = Watchers
                         LaunchedEffect(sub) {
-                            if (sub == 2) while (true) {
+                            if (sub == 3) while (true) {
                                 act.onLoadActionRecordings(); act.onRefreshApprovals()
                                 kotlinx.coroutines.delay(3000)
                             }
@@ -319,15 +321,16 @@ fun AppShell(shell: ShellUi, act: ShellActions, webHolder: FrameLayout, settings
                         Column(Modifier.fillMaxSize().background(cs.background)) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                                 .clip(RoundedCornerShape(10.dp)).border(1.dp, cs.outline, RoundedCornerShape(10.dp))) {
-                                listOf("Automations", "Watchers", "Recordings").forEachIndexed { i, lbl ->
-                                    val on = sub == i
+                                listOf("Automations", "Watchers", "Replays").forEachIndexed { i, lbl ->
+                                    val on = sub == i || (i == 2 && sub == 3)
                                     Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).background(if (on) Brand else Color.Transparent)
                                         .clickable { sub = i; if (i == 1) act.onLoadWatchers() }.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                         Text(lbl, color = if (on) BrandOn else cs.onSurface, fontSize = 13.sp)
                                     }
                                 }
                             }
-                            if (sub == 2) engineer.myapp.gb.shared.ActionRecordingsScreen(
+                            if (sub == 2) engineer.myapp.gb.shared.ReplaysScreen(call = act.hubCall, onEvidence = { sub = 3 }, modifier = Modifier.weight(1f).fillMaxWidth())
+            else if (sub == 3) engineer.myapp.gb.shared.ActionRecordingsScreen(
                                 shell.actionRecordings.value, shell.jobs.value, shell.recordingsError.value,
                                 onRefresh = { act.onLoadActionRecordings(); act.onRefreshApprovals() }, modifier = Modifier.weight(1f).fillMaxWidth())
                             else if (sub == 0) engineer.myapp.gb.shared.FlowsScreen(

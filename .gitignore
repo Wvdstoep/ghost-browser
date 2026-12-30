@@ -17,3 +17,8 @@ mobile/.gradle/
 mobile/.kotlin/
 mobile/local.properties
 /desktop/renderer/build-config.js
+
+# The key that signs the phone app. This repo has a public copy: never track it.
+mobile/signing/
+*.keystore
+*.jks

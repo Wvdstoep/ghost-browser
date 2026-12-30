@@ -48,6 +48,26 @@ function maskMessages(messages) {
   return Array.isArray(messages) ? messages.map((m) => walk(m, 0)) : messages;
 }
 
+/*
+ * AN ACCOUNT WITHOUT CREDIT IS LEFT ALONE FOR A DAY. After a 402 the same key on the same host is not called again
+ * until then: the answer cannot change by asking, and callers (jobs, watchers, the judge) can see it beforehand with
+ * outOfCredit() instead of opening a browser for a run that cannot think. One call a day finds out when it is back.
+ */
+const NO_CREDIT_MS = 24 * 3600 * 1000;
+const NO_MODEL = 'This Ghost Browser has no AI model of its own. Let Claude do it through the connector, or use the model on your phone.';
+const noCredit = new Map();
+const creditKey = (host, key) => `${String(host || 'https://ollama.com').replace(/\/+$/, '')}\n${key || ''}`;
+/** Every key this configuration has is known to be without credit. */
+function outOfCredit(cfg = {}, now = Date.now()) {
+  const keys = [cfg.llmKey, ...String(cfg.llmKeys || '').split(',')].map((k) => String(k || '').trim()).filter(Boolean);
+  return keys.length > 0 && keys.every((k) => (noCredit.get(creditKey(cfg.llmHost, k)) || 0) > now);
+}
+/** Why no job that needs a model can start here, or '' when one can. */
+function whyNoModel(cfg = {}, now = Date.now()) {
+  if (!cfg.llmModel) return NO_MODEL;
+  return outOfCredit(cfg, now) ? `The AI account of this Ghost Browser has no credit, so nothing that needs it can run. ${NO_MODEL.split('. ')[1]}` : '';
+}
+
 async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET_TIMEOUT_MS, fetchImpl = fetch, options: extra = null, keepAlive = null }) {
   if (!model) throw Object.assign(new Error('No model is configured — set one in the agent settings.'), { status: 400 });
   const base = String(host || 'https://ollama.com').replace(/\/+$/, '');
@@ -56,6 +76,9 @@ async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET
   if (/ollama\.com/.test(base) && !key) {
     throw Object.assign(new Error('Ollama Cloud needs an API key — add one in the agent settings.'), { status: 400 });
   }
+
+  const account = creditKey(base, key);
+  if ((noCredit.get(account) || 0) > Date.now()) throw Object.assign(new Error('the AI account has no credit (402) — not asked again until tomorrow'), { status: 402 });
 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -92,6 +115,7 @@ async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET
   } finally {
     clearTimeout(timer);
   }
+  if (r.status === 402) noCredit.set(account, Date.now() + NO_CREDIT_MS); else if (r.ok) noCredit.delete(account);
   if (!r.ok) {
     let detail = text.slice(0, 400);
     try { detail = JSON.parse(text).error || detail; } catch { /* not JSON, keep the raw body */ }
@@ -181,4 +205,4 @@ async function listModels({ host, key, timeoutMs = 20000 } = {}) {
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { maskMessages, setSecretSource, chat, testConnection, listModels, KNOWN_CLOUD };
+module.exports = { NO_MODEL, outOfCredit, whyNoModel, maskMessages, setSecretSource, chat, testConnection, listModels, KNOWN_CLOUD };

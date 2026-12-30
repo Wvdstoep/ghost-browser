@@ -228,10 +228,12 @@ function ownGround(rawOrigin) {
  * A SCRIPT MAY READ THE PAGE; IT MAY NOT ACT ON IT.
  *
  * run_script exists because reading rendered prose is the wrong way to get data out of a web app.
- * It is not a way around the act gate: clicking, submitting, fetching, navigating and writing
- * storage are refused here, by pattern, before the snippet ever reaches the page — and the refusal
- * names the tool that does the job properly, because a refusal alone just gets worked around.
- * Reading cookies is refused too: a session token in a transcript is a token that has leaked.
+ * It is not a way around the act gate: clicking, submitting, navigating and writing storage are
+ * refused here, by pattern, before the snippet ever reaches the page — and the refusal names the
+ * tool that does the job properly, because a refusal alone just gets worked around.
+ * Requests to the page's own site and reading document.cookie are allowed on purpose, for the
+ * security audits (HttpOnly, CORS); scriptEgressGuard refuses sending anything to another site, and
+ * the owner's own credentials are masked before a model sees a transcript (llm.maskMessages).
  */
 const SCRIPT_REFUSALS = [
   [/\.\s*(click|submit)\s*\(/, 'a script may not click or submit — use click, type or act, which pass the owner\'s approval gate'],

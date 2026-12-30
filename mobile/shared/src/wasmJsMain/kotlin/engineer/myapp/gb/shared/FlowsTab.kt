@@ -37,7 +37,7 @@ fun FlowsTab(st: WebState, repo: WebRepo, openExternal: (String) -> Unit) {
     var sub by remember { mutableStateOf(0) }   // 0 = Automations, 1 = Watchers
 
     LaunchedEffect(sub) {
-        if (sub == 2) while (true) {
+        if (sub == 3) while (true) {
             repo.loadActionRecordings().join()
             repo.loadApprovals().join()
             delay(3000)
@@ -47,8 +47,8 @@ fun FlowsTab(st: WebState, repo: WebRepo, openExternal: (String) -> Unit) {
         Column(Modifier.fillMaxSize().background(cs.background)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(10.dp)).border(1.dp, cs.outline, RoundedCornerShape(10.dp))) {
-                listOf("Automations", "Watchers", "Recordings").forEachIndexed { i, lbl ->
-                    val on = sub == i
+                listOf("Automations", "Watchers", "Replays").forEachIndexed { i, lbl ->
+                    val on = sub == i || (i == 2 && sub == 3)
                     Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).background(if (on) Brand else Color.Transparent)
                         .clickable { sub = i; if (i == 1) { repo.loadWatchers(); if (st.flows.value.isEmpty()) repo.loadFlows() } else repo.loadFlows() }
                         .padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
@@ -56,7 +56,8 @@ fun FlowsTab(st: WebState, repo: WebRepo, openExternal: (String) -> Unit) {
                     }
                 }
             }
-            if (sub == 2) ActionRecordingsScreen(st.actionRecordings.value, st.jobs.value, st.recordingsError.value,
+            if (sub == 2) ReplaysScreen(call = { method, path, body -> api(method, path, body ?: "") }, onEvidence = { sub = 3 }, modifier = Modifier.weight(1f).fillMaxWidth())
+            else if (sub == 3) ActionRecordingsScreen(st.actionRecordings.value, st.jobs.value, st.recordingsError.value,
                 onRefresh = { repo.loadActionRecordings(); repo.loadApprovals() }, modifier = Modifier.weight(1f).fillMaxWidth())
             else if (sub == 0) FlowsScreen(
                 flows = st.flows.value, onLoad = { repo.loadFlows() },

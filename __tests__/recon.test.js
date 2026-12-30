@@ -243,7 +243,7 @@ describe('Ghost Browser 6 State-of-the-Art Recon Modules', () => {
     expect(res).toBeDefined();
     expect(res.domain).toBe('127.0.0.1');
     expect(Array.isArray(res.findings)).toBe(true);
-  });
+  }, 30000);   // asks the public certificate log for real; five seconds made a slow answer a failed release
 
   it('auditBusinessLogic detects negative quantity and client-side price tampering', async () => {
     const http = require('http');

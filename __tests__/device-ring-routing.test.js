@@ -266,7 +266,7 @@ describe('the job path asks the ring, not just the watcher path', () => {
   it('a job is refused before a model or a session is spent', () => {
     expect(server).toMatch(/THE CLUSTER NEVER RUNS A GATED SURFACE/);
     /*
-     * MEASURED INSIDE THE ROUTE, not across the file. `if (!cfg.llmModel)` occurs nine times in
+     * MEASURED INSIDE THE ROUTE, not across the file. `if (llm.whyNoModel(cfg))` occurs nine times in
      * server.js and the first is about 1700 lines above this route, so an unscoped indexOf compared
      * the gate against a completely different handler and failed for the wrong reason. This suite
      * already caught the same defect once in the master: a guard that can match the wrong region is
@@ -276,7 +276,7 @@ describe('the job path asks the ring, not just the watcher path', () => {
     expect(route, 'the job route is still found by this anchor').toBeGreaterThan(0);
     const body = server.slice(route, route + 6000);
     const gate = body.indexOf('const gate = await ringGate(');
-    const model = body.indexOf('if (!cfg.llmModel)');
+    const model = body.indexOf('if (llm.whyNoModel(cfg))');
     expect(gate, 'the gate is inside the job route').toBeGreaterThan(-1);
     expect(model, 'the model check is inside the job route').toBeGreaterThan(-1);
     /* Ordering is the point: refused BEFORE the model check, which is where the cost starts. */

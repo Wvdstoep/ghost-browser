@@ -11,12 +11,16 @@ android {
         applicationId = "engineer.myapp.gbmobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 158
-        versionName = "1.38"
+        versionCode = 159
+        versionName = "1.39"
     }
 
     buildTypes {
         release { isMinifyEnabled = false }
+        // The APK people install IS this variant (release-apps.sh). Debuggable, anyone with a cable and an unlocked phone
+        // could read the app's files, the signed-in cookies among them (audit 2026-12-30). Same signing key, so it still
+        // updates in place.
+        debug { isDebuggable = false }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

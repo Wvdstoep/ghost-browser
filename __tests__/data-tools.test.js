@@ -74,14 +74,9 @@ describe('a script may READ the page; it may never ACT on it', () => {
 
   it('refuses every way a snippet could act instead of read — and names the tool that does it properly', () => {
     const cases = [
-      ['return fetch("/api/x").then(r => r.json())', /fetch_data/],
-      ['const x = new XMLHttpRequest(); return x', /fetch_data/],
-      ['navigator.sendBeacon("/x")', /fetch_data/],
-      ['return await import("/evil.js")', /fetch_data/],
       ['document.querySelector("button").click()', /owner's approval gate/],
       ['document.forms[0].submit()', /owner's approval gate/],
       ['el.dispatchEvent(new MouseEvent("click"))', /click, type or act/],
-      ['return document.cookie', /session token must never leave/],
       ['localStorage.setItem("a", 1)', /may not write storage/],
       ['window.open("https://x.com")', /may not navigate/],
       ['location.href = "https://x.com"', /may not navigate/],
@@ -96,15 +91,22 @@ describe('a script may READ the page; it may never ACT on it', () => {
     }
   });
 
+  /* Opened for the security audits; what keeps it safe is that nothing may be sent to another site. */
+  it("may ask the page's own site and read cookies, and is wrapped so it can send nothing elsewhere", () => {
+    expect(refused('return fetch("/api/x").then(r => r.json())')).toBeNull();
+    expect(refused('return document.cookie')).toBeNull();
+    expect(agentSrc).toMatch(/page\(\)\.evaluate\(scriptEgressGuard\(wrapped\)\)/);
+  });
+
   it('refuses the empty and the enormous', () => {
     expect(refused('')).toMatch(/empty/);
     expect(refused('   ')).toMatch(/empty/);
-    expect(refused('return "' + 'x'.repeat(9000) + '"')).toMatch(/too long/);
+    expect(refused('return "' + 'x'.repeat(33000) + '"')).toMatch(/too long/);
   });
 
   it('wraps a snippet so both `return` and a bare expression work', () => {
     expect(agentSrc).toMatch(/\/\\breturn\\b\/\.test\(src\)/);
-    expect(agentSrc).toMatch(/\(async \(\) => \{ \$\{src\} \}\)\(\)/);
+    expect(agentSrc).toMatch(/\(async \(\) => \{ \$\{\/\\breturn\\b\/\.test\(src\) \? src : 'return \(' \+ src \+ '\)'\} \}\)\(\)/);
     expect(agentSrc).toMatch(/\(async \(\) => \(\$\{src\}\)\)\(\)/);
   });
 });

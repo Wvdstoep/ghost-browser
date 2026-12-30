@@ -28,19 +28,20 @@ kotlin {
                 implementation(compose.material3)
                 implementation(compose.ui)
                 implementation(compose.materialIconsExtended)
+                // Replay answers are nested (runs, rows, inputs): read with the parser the web console already used.
+                // Runtime only, no compiler plugin.
+                implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
             }
         }
         val wasmJsMain by getting {
             dependencies {
-                // The web console talks to the cluster over same-origin fetch and parses the /v1 JSON
-                // itself (commonMain deliberately carries no JSON lib). Coroutines await the fetch Promise.
-                implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+                // The web console talks to the cluster over same-origin fetch; coroutines await the fetch Promise.
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
             }
         }
         /*
          * AgentCore reads a model reply with a hand-rolled, string-level JSON reader, because
-         * commonMain deliberately carries no parser (see above). A hand-rolled reader without tests
+         * the text around it is not JSON and is often cut off. A hand-rolled reader without tests
          * is how a brace inside a quoted string silently truncates a tool's arguments, so it gets
          * tests — and they run on the desktop JVM target, where the agent actually runs.
          */

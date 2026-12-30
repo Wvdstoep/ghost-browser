@@ -62,7 +62,7 @@ class OperatorRun {
     this.status = 'queued'; this.iterations = 0; this.budget = startIterations;
     this.tasks = []; this.events = []; this.messages = []; this.report = null; this.finalLine = '';
     this.startedAt = now(); this.endedAt = 0; this.error = null;
-    this._pendingSay = []; this._stop = false; this._onStop = []; this.maxMs = Number(maxMs) || 0; this._recentCalls = []; this._nudges = 0; this._failStreak = 0; this._repeatStreak = 0;
+    this._pendingSay = []; this._stop = false; this._onStop = []; this.maxMs = Number(maxMs) || 0; this._recentCalls = []; this._nudges = 0; this._failStreak = 0; this._chatFails = 0; this._repeatStreak = 0;
     this._restored = false;
     /* RESUME after a restart: a job that was running when the pod rolled continues from its journal —
        its id, goal, task list (with the notes), budget and the transcript tail — instead of being lost. */
@@ -269,7 +269,7 @@ class OperatorRun {
         const curKey = this._keys.length ? this._keys[this._keyIdx % this._keys.length] : this.llm.key;
         try {
           reply = await this.chat({ host: this.llm.host, model: this.llm.model, key: curKey, messages: this.messages, tools: this.registry.definitions() });
-          this._failStreak = 0;
+          this._chatFails = 0;   // its own count: sharing _failStreak, every answer of the model wiped the row of failing tools
         }
         catch (e) {
           this.error = e instanceof Error ? e.message : typeof e === 'string' ? e
@@ -287,7 +287,7 @@ class OperatorRun {
               this.messages[i].content = String(this.messages[i].content).slice(0, 200) + ' … [trimmed on error]';
             }
           }
-          if (++this._failStreak >= 6) { this._finishAs('error', `the model stopped answering: ${this.error}`); break; }
+          if (++this._chatFails >= 6) { this._finishAs('error', `the model stopped answering: ${this.error}`); break; }
           await new Promise((r) => setTimeout(r, 3000));
           continue;
         }
@@ -362,7 +362,8 @@ class OperatorRun {
                 notice: `You have called ${name} multiple times with identical parameters. The environment state is unchanged. Do NOT call ${name} again; synthesize the findings or proceed to the next task/report.`
               };
               if (this._repeatStreak >= 6) {
-                this._finishAs("done", `completed tasks after repeated checks of ${name}`);
+                // Going round in circles proves nothing: it was reported as DONE until 2026-12-30.
+                this._finishAs("blocked", `stuck repeating ${name} — no progress`);
                 this._pushTool(call, out);
                 break;
               }

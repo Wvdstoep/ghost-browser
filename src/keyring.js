@@ -25,7 +25,9 @@ const SPENT_RE = /(weekly|monthly|daily) usage limit|usage limit|quota (exceeded
 function isSpent(err) {
   const status = err && (err.status || err.statusCode || (err.response && err.response.status));
   const text = String((err && (err.body || err.message)) || err || '');
-  return status === 429 && SPENT_RE.test(text);
+  /* 402 is "no credit on this account", whatever the words. Read as a hiccup it was retried for seven weeks
+     (2026-11-10 to 12-30, ~165 jobs a day). */
+  return status === 402 || (status === 429 && SPENT_RE.test(text));
 }
 
 /*

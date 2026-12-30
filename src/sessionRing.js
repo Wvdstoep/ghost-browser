@@ -544,6 +544,7 @@ function createSessionRing({ run, pickDevice, log = console, now = Date.now, wai
       } while (now() < until);
       return { found: false, url: (r && r.url) || (await info(s)).url, onDevice: s.ring.name, error: `"${String(text).slice(0, 80)}" did not appear on the page within ${Math.round((Number(timeoutMs) || 20000) / 1000)} s` };
     },
+    async links(s) { const r = await askObj(s, page.LINKS_JS); return r && Array.isArray(r.links) ? r : { links: [], h1: '' }; },
     async content(s) {
       const first = await loaded(s, 15000);
       if (first.notice) return { url: first.url, title: '', chars: 0, content: '', onDevice: s.ring.name, notice: first.notice };

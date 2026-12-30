@@ -23,6 +23,9 @@ const DEFAULTS = {
    */
   llmHost: 'https://ollama.com',
   llmModel: 'gpt-oss:120b',
+  /* NO MODEL ON THIS HUB (owner 2026-12-30: "only provider is the claude connector"). On, read() reports no model, so
+     every path that needs one refuses at once instead of calling a provider; the model and keys saved here are kept. */
+  llmOff: false,
   /* A SECOND account, used only when the first is out of allowance for the period. One key meant
      one weekly limit took the browser, the builder and the master down together. */
   llmKeys: '',
@@ -128,18 +131,24 @@ const DEFAULTS = {
   screenSetWalkLast: '',
 };
 
-function read() {
+function readRaw() {
   try { return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; }
   catch { return { ...DEFAULTS }; }
 }
 
+function read() {
+  const s = readRaw();
+  return s.llmOff ? { ...s, llmModel: '' } : s;
+}
+
 function write(input = {}) {
-  const cur = read();
+  const cur = readRaw();
   const out = { ...cur };
   if (typeof input.llmHost === 'string' && /^https?:\/\/[^\s]+$/.test(input.llmHost.trim())) {
     out.llmHost = input.llmHost.trim().replace(/\/+$/, '');
   }
   if (typeof input.llmModel === 'string' && input.llmModel.trim()) out.llmModel = input.llmModel.trim().slice(0, 120);
+  if (typeof input.llmOff === 'boolean') out.llmOff = input.llmOff;
   if (typeof input.llmKeys === 'string') out.llmKeys = input.llmKeys.trim().slice(0, 2000);
   if (typeof input.studentHost === 'string' && /^https?:\/\/[^\s]+$/.test(input.studentHost.trim())) out.studentHost = input.studentHost.trim().replace(/\/+$/, '');
   if (typeof input.studentModel === 'string') out.studentModel = input.studentModel.trim().slice(0, 120);

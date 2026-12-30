@@ -211,7 +211,14 @@ app.use((req, _res, next) => { publicAddress.note(req); next(); });
 
 // MCP uses program credentials only; never forward a browser console cookie into a tool call.
 const mcpOauth = require('./mcpOauth');
-require('./mcp').mount(app, { keys, requestApi: require('./mcp').localApi(PORT), challenge: mcpOauth.challengeFor });
+/* REPLAYS (replayService.js, owner 2026-12-30): jobs done once by Claude, repeated without a model. The my-app connector
+   comes in with the deployment's key and the GB connector as the owner's login: one person, one set of replays. */
+const replayService = require('./replayService').createReplayService({
+  dir: require('path').join(process.env.PROFILE_DIR || '/profiles', 'replays'), notify: (n) => notifyPhones(consoleOwner(), n), ownKey: () => { const k = [...keys.values()].find(trustedCaller); return k ? `Bearer ${k.key}` : ''; }, requestApi: require('./mcp').localApi(PORT),
+  bookOf: (c) => (trustedCaller(c) || (c && c.owner && c.owner === consoleOwner() && !c.scope) ? 'owner' : `key:${(c && c.owner) || 'unknown'}`),
+});
+require('./mcp').mount(app, { keys, requestApi: require('./mcp').localApi(PORT), challenge: mcpOauth.challengeFor, replays: replayService });
+replayService.routes(app, authed, express.json({ limit: '1mb' }));
 /* A claude.ai connector signs in instead of holding the API key: the owner consents in the console's
    own session, and the access token is a device login for them — same map, same revoke. */
 mcpOauth.mount(app, {
@@ -5649,7 +5656,7 @@ function makeRunAgent(client) {
      */
     if (node.values && typeof node.values === 'object') cfg.replayValues = node.values;
     if (node.replayVerification) cfg.replayVerification = node.replayVerification;
-    if (!cfg.llmModel) throw new Error('no AI model configured — set it under agent Settings first');
+    if (llm.whyNoModel(cfg)) throw new Error(llm.whyNoModel(cfg));
     const base = node.profile ? profiles.safeName(node.profile) : '';
     // a WATCHER's step crawls in the watchers' own browser copy (see watchProfile.js), never the owner's
     const want = client.watch && base ? watchProfile.ensureWatchProfile(process.env.PROFILE_DIR || '/profiles', base) : base;
@@ -5736,7 +5743,7 @@ function makeRunRecon() {
     /* An automation runs unattended and may have been written by a key: always in scope (recon/scope.js). */
     await require('./recon/scope').assertReachable(parsed.origin);
     if (scan === 'prompt') {
-      if (!settingsStore.read().llmModel) throw new Error('Configure an AI model before running a recon starter prompt');
+      if (llm.whyNoModel(settingsStore.read())) throw new Error(llm.whyNoModel(settingsStore.read()));
       const goal = String(prompt || '').replaceAll('https://target-domain.com', parsed.origin).trim();
       if (!goal) throw new Error('Recon starter prompt is empty');
       const chat = assistant.create(`Recon: ${parsed.hostname}`, 'recon');
@@ -7014,7 +7021,7 @@ function operatorContext() {
     /* A WALK for the assistant: the same browser agent a flow step runs, in the profile asked for,
        unattended (its acts become proposals at the gate — nothing outward without the owner). */
     startWalk: async ({ goal, ask, profile, role, maxSteps, maxPages, hintTools = null }) => {
-      const cfg = settingsStore.read(); if (!cfg.llmModel) return { error: 'no AI model configured' };
+      const cfg = settingsStore.read(); if (llm.whyNoModel(cfg)) return { error: llm.whyNoModel(cfg) };
       const g = String(goal || '').trim(); if (!g) return { error: 'goal required' };
       /*
        * A WALK THAT NEEDS A DEVICE IS HANDED OVER, NOT ATTEMPTED HERE.
@@ -7261,7 +7268,7 @@ const assistant = require('./operator/assistant').makeAssistant({
   log,
   jobEvidence: id => { const j = jobs.get(id); return j ? { id: j.id, data: { execution: j.data?.execution, capture: j.data?.capture } } : null; },
   startTurn: ({ goal, orientation, finishSpec, meta, maxMs }) => {
-    const cfg = settingsStore.read(); if (!cfg.llmModel) throw new Error('no AI model configured — set it under agent Settings first');
+    const cfg = settingsStore.read(); if (llm.whyNoModel(cfg)) throw new Error(llm.whyNoModel(cfg));
     const { assistantPrompt } = require('./operator/assistantPrompt');
     const { reconPrompt } = require('./operator/reconPrompt');
     const isRecon = (meta && meta.agentType === 'recon');
@@ -7293,7 +7300,7 @@ app.post('/v1/operator/jobs', authed, (req, res) => {
   const goal = String((req.body || {}).goal || '').trim();
   if (!goal) return res.status(400).json({ error: 'goal required — what should the operator do, in plain words' });
   const cfg = settingsStore.read();
-  if (!cfg.llmModel) return res.status(400).json({ error: 'no AI model configured — set it under agent Settings first' });
+  if (llm.whyNoModel(cfg)) return res.status(409).json({ error: llm.whyNoModel(cfg), noModel: true });
   try {
     const run = startOperatorJob(goal, cfg);
     res.json({ id: run.id, status: 'running' });
@@ -7383,7 +7390,7 @@ app.get('/v1/assistant/chats/:id', authed, async (req, res) => {
 app.delete('/v1/assistant/chats/:id', authed, (req, res) => res.json({ ok: assistant.remove(req.params.id) }));
 app.post('/v1/assistant/chats/:id/messages', authed, (req, res) => {
   const cfg = settingsStore.read();
-  if (!cfg.llmModel) return res.status(400).json({ error: 'no AI model configured — set it under agent Settings first' });
+  if (llm.whyNoModel(cfg)) return res.status(409).json({ error: llm.whyNoModel(cfg), noModel: true });
   try { const r = assistant.send(req.params.id, (req.body || {}).text); if (r.error) return res.status(400).json(r); res.json(r); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -7952,6 +7959,8 @@ async function runPassOnDevice(wf, owner, dev, wProfile) {
 
 async function scheduleTick() {
   const owner = consoleOwner(); if (!owner) return;
+  /* scheduled replays run as the deployment itself, beside the watchers and never in their way */
+  replayService.tick('owner', replayService.ownKey()).catch((e) => log.warn(`[replays] schedule: ${e.message}`));
   const when = new Date();
   for (const wf of workflows.all()) {
     if (!wf.active) continue;
@@ -8216,7 +8225,7 @@ app.post('/v1/agent/jobs', authed, async (req, res) => {
   } catch (e) { log.warn(`[ring] gate could not decide (${e.message}) — letting the job run`); }
 
   const cfg = settingsStore.read();
-  if (!cfg.llmModel) return res.status(400).json({ error: 'no model configured — open the agent settings first' });
+  if (llm.whyNoModel(cfg)) return res.status(409).json({ error: llm.whyNoModel(cfg), noModel: true });
 
   /*
    * PRE-AUTHORISED BY THE CALLER. A job the owner explicitly TRIGGERED — pressing "Create Facebook
@@ -8665,14 +8674,17 @@ const { readPart } = require('./readPart');   // a page in parts, and what it fo
 app.get('/v1/sessions/:id/content', async (req, res) => {
   try {
     const s = mine(req);
-    if (s.ring) return res.json(readPart(await sessionRing.content(s), req.query));
+    /* links=1: also the links and the heading (replays turn a page into a row with them; the /mcp answer leaves them out) */
+    const linked = req.query.links === '1';
+    if (s.ring) { const part = readPart(await sessionRing.content(s), req.query); return res.json(linked && !part.notice ? { ...part, ...(await sessionRing.links(s)) } : part); }
+    const facts = linked ? await s.page.evaluate(require('./ringPage').LINKS_JS).catch(() => ({ links: [], h1: '' })) : {};
     const content = await s.page.evaluate(() => {
       const junk = document.querySelectorAll('script, style, noscript, svg, iframe');
       junk.forEach((n) => n.remove());
       const main = document.querySelector('main, article, [role="main"]') || document.body;
       return (main.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
     });
-    res.json(readPart({ url: s.page.url(), title: await s.page.title().catch(() => ''), content }, req.query));
+    res.json({ ...readPart({ url: s.page.url(), title: await s.page.title().catch(() => ''), content }, req.query), ...facts });
   } catch (e) { fail(res, e); }
 });
 
