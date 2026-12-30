@@ -16,7 +16,7 @@ object ModelCatalog {
                      val maxTokens: Int = 1024, val trained: Boolean = false)
     val models = listOf(
         Model(
-            "gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,
+            "gb-agent", "Ghost Browser agent — trained · no token · ~590 MB", 592,
             "https://my-app.engineer/download/ghost-browser/model/gb-agent.task",
             "The agent brain, trained on real Ghost Browser sessions. The best pick for running the agent on your phone. No login needed.", "chatml",
             maxTokens = 4096, trained = true

@@ -153,7 +153,7 @@ describe('the trained agent model is one tap on the phone', () => {
   const catalog = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
   it('points at the shared model on the download page, first in the list, ChatML', () => {
     const first = catalog.slice(catalog.indexOf('val models = listOf('), catalog.indexOf('"qwen-0_5b"'));
-    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,/);
+    expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~590 MB", 592,/);
     expect(first).toMatch(/"https:\/\/my-app\.engineer\/download\/ghost-browser\/model\/gb-agent\.task"/);
     expect(first).toMatch(/"chatml"/);
   });
