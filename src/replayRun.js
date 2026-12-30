@@ -300,7 +300,7 @@ function createRunner({ store, recorder, requestApi, now = Date.now, wait = (ms)
         if (!run.counted) r.stats.runs += 1; else if (run.counted === 'failed') r.stats.failed -= 1;
         run.counted = good ? 'ok' : 'failed';
         if (good) { r.stats.ok += 1; r.stats.lastOk = at; if (!r.stats.tested.includes(run.key)) r.stats.tested = [...r.stats.tested, run.key].slice(-50); }
-        else { r.stats.failed += 1; r.stats.lastFailed = { at, step: extra.failedStep ? extra.failedStep.n : run.at, why: String((run.error || run.doubts[0]) || '').slice(0, 200) }; }
+        else { r.stats.failed += 1; r.stats.lastFailed = { at, step: extra.failedStep ? extra.failedStep.n : run.at, ...(state === 'done' ? { doubt: true } : {}), why: String((run.error || run.doubts[0]) || '').slice(0, 200) }; }
       });
     }
   }

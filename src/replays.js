@@ -276,7 +276,7 @@ function createStore({ file, now = Date.now }) {
     const s = r.stats;
     if (!s.runs) return 'not run yet since it was saved';
     const other = s.tested.length > 1 ? `, with ${s.tested.length} different inputs` : '';
-    return `worked ${s.ok} of ${s.runs} times${other}${s.lastFailed && (!s.lastOk || s.lastFailed.at > s.lastOk) ? `; the last run stopped at step ${s.lastFailed.step}: ${s.lastFailed.why}` : ''}`;
+    return `worked ${s.ok} of ${s.runs} times${other}${s.lastFailed && (!s.lastOk || s.lastFailed.at > s.lastOk) ? (s.lastFailed.doubt ? `; the last run finished, with a doubt: ${s.lastFailed.why}` : `; the last run stopped at step ${s.lastFailed.step}: ${s.lastFailed.why}`) : ''}`;
   }
   const card = (r) => ({
     replayId: r.id, name: r.name, description: r.description, ...(r.kind === 'app' ? { app: r.steps[0].label || r.site, onPhone: r.device || true } : {}), site: r.site, ...(r.sites.length > 1 ? { sites: r.sites } : {}),
@@ -307,6 +307,11 @@ function likelyInputs(steps) {
       const label = String((s.target && s.target.name) || '');
       add(MESSAGE.test(label) || String(s.text).length > 60 ? 'message' : /city|town|place|location|plaats|stad|miasto|lokalizacja|\bort\b/i.test(label) ? 'city' : 'search', s.text);
     }
+    /* Google Maps and many others keep the search in the path: /maps/search/kapper+hilversum/ */
+    if (s.do === 'open') try {
+      const p = new URL(s.url).pathname; const m = p.match(/\/search\/([^/@]+)/i);
+      if (m && (/[+%]/.test(m[1]) || /\/maps\/search\//i.test(p))) add('search', decodeURIComponent(m[1].replace(/\+/g, ' ')));
+    } catch { /* not an address */ }
     if (s.do === 'open') try { for (const [k, v] of new URL(s.url).searchParams) if (/^(q|query|search|k|keyword|keywords|text|term|s|l|location|city|where|what)$/i.test(k)) add(/^(l|location|city|where)$/i.test(k) ? 'city' : 'search', v); } catch { /* not an address */ }
   }
   return out.slice(0, 8);

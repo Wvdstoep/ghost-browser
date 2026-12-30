@@ -1,10 +1,12 @@
 package engineer.myapp.gb.shared
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -63,5 +65,8 @@ private val GbType = Typography(
 
 @Composable
 fun GbTheme(dark: Boolean = true, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (dark) GbDark else GbLight, typography = GbType, content = content)
+    MaterialTheme(colorScheme = if (dark) GbDark else GbLight, typography = GbType) {
+        // Text without a colour of its own is black outside a Surface: titles vanished on the dark screens.
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground, content = content)
+    }
 }

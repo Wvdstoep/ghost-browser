@@ -499,6 +499,20 @@ describe('Rows, for every result, for many inputs', () => {
     expect(learnList([{ name: 'name', example: 'Afro Look' }, { name: 'phone', example: '05.10.2021' }], page).error).toBeTruthy();
   });
 
+  it('a table learned on one trade in one town also reads another trade in another town', () => {
+    /* Live 2026-12-31: every row has the name, "phone" and "map" with ONE address, and stands under the name of its trade. */
+    const { learnList, readList } = require('../src/replayRows');
+    const page = (trade, rows) => ({ url: `https://dir.example/${trade}`,
+      text: ['Directory', ...rows.flatMap(([n, a]) => [n, '(0 reviews)', trade, a, 'phone', 'map'])].join('\n'),
+      links: rows.flatMap(([n, a], i) => { const h = `https://dir.example/region,${encodeURIComponent(a.split(',')[0])}/${i}.html`; return [{ t: n, l: 'See details of the firm', h }, { t: 'phone', l: '', h }, { t: 'map', l: '', h }]; }) });
+    const one = page('Hairdressers', [['Art Pink', 'Side 5, 11-200 Oldtown'], ['Jeff', 'Low 9a, 11-200 Oldtown'], ['Edith', 'High 7, 11-200 Oldtown']]);
+    const got = learnList([{ name: 'company', example: 'Art Pink' }, { name: 'address', example: 'Side 5, 11-200 Oldtown' }], one);
+    expect(got.error).toBeUndefined();
+    const other = [['Nova Bakery', 'Main 41a, 11-400 Newtown'], ['Mill', '11-440 Village 3']];
+    expect(readList(got.list, page('Bakeries', other)).map((r) => [r.company, r.address])).toEqual(other);
+    expect(readList(got.list, one)).toHaveLength(3);
+  });
+
   it('a page that was empty in the recording may be empty again', async () => {
     const site = directory(log); const read = site.read; let blank = true; site.read = () => (blank ? 'No recent searches' : read());
     const w = setup(site); const h = w.hand();
@@ -514,6 +528,7 @@ describe('Rows, for every result, for many inputs', () => {
     const out = await w.run({ replayId: r.id, inputs: { city: 'Zwolle' } });
     expect(out.state).toBe('done_with_doubts');
     expect(out.doubts.join()).toContain('"phone" is empty in every row');
+    expect(w.svc.store.health(w.svc.store.get('dana', r.id))).toMatch(/finished, with a doubt/);
   });
 
   it('refuses a column whose example is not on the page, and a repeat that would send', async () => {
@@ -555,6 +570,9 @@ describe('The Replays page', () => {
       { do: 'open', url: 'https://jobs.example/find?q=welder&l=Ede&page=2' }, { do: 'type', target: { name: 'Search' }, text: 'Welder' }, { do: 'type', target: { name: 'Email' }, text: 'x', secret: true },
       { do: 'type', target: { name: 'Write a comment' }, text: 'Hello there' }, { do: 'type', target: { name: 'Search' }, text: 'night shift' }, { do: 'open', url: 'not an address' },
     ])).toEqual([{ name: 'search', example: 'welder' }, { name: 'city', example: 'Ede' }, { name: 'message', example: 'Hello there' }, { name: 'search_2', example: 'night shift' }]);
+    // the search in the path; a tab called "groups" is not a search
+    expect(likelyInputs([{ do: 'open', url: 'https://www.google.com/maps/search/kapper+hilversum/?hl=en' }])).toEqual([{ name: 'search', example: 'kapper hilversum' }]);
+    expect(likelyInputs([{ do: 'open', url: 'https://www.facebook.com/search/groups/?q=art%20life' }])).toEqual([{ name: 'search', example: 'art life' }]);
   });
 });
 

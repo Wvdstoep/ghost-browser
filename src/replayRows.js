@@ -163,7 +163,11 @@ function rowsOf(a, page, lines) {
   for (const r of rows) { const next = starts.find((n) => n > r.link.at && nameText(page.links[n]) !== r.link.name); r.links = page.links.slice(r.link.at + 1, next === undefined ? undefined : next); }
   return rows;
 }
+/* A postcode is what an address keeps in every town and every trade: "11-200", "1211 AB", "10115". */
+const CODE = /(?<![\d-])(?:\d{2}-\d{3}|\d{4}\s?[A-Z]{2}|\d{5})(?![\d\p{L}-])/u;
+const codeForm = (l) => { const m = CODE.exec(String(l || '')); return m ? m[0].replace(/\d/g, '9').replace(/[A-Z]/g, 'A').replace(/\s/g, '') : ''; };
 const inRow = (c, row) => {
+  if (c.code) return row.lines.slice(1).find((l) => codeForm(l) === c.code) || '';
   if (c.name0) return row.lines[0];
   if (c.site) { const l = row.links.find((x) => (c.site.text ? norm(x.t) === c.site.text || norm(x.l) === c.site.text : hostOf(realHref(x.h)) !== hostOf(row.link.l.h))); return l ? realHref(l.h) : ''; }
   if (c.below) { const i = row.lines.findIndex((l) => norm(l) === c.below); return i >= 0 ? row.lines[i + 1] || '' : ''; }
@@ -176,6 +180,7 @@ function learnRows(fields, page, lines) {
   for (const link of named) {
     for (const a of [{ by: 'rows', shape: shape(link.h) }, { by: 'rows', host: hostOf(link.h), segments: segments(link.h), lead: lead(link) }]) {
       const rows = rowsOf(a, page, lines); if (new Set(rows.map((r) => norm(r.lines[0]))).size < 2) continue;
+      if (new Set(rows.map((r) => r.link.l.h)).size < 2) continue;   // the name, "phone" and "map" of ONE business are not rows
       const row = rows.find((r) => norm(r.lines[0]) === first && fields.slice(1).every((f) => (isUrl(f.example) ? r.links.some((l) => bareUrl(realHref(l.h)) === bareUrl(f.example)) : r.lines.some((l) => norm(l).includes(norm(f.example))))));
       if (!row) continue;
       const cols = fields.map((f, i) => {
@@ -186,12 +191,14 @@ function learnRows(fields, page, lines) {
         const line = row.lines[n]; const whole = norm(line) === norm(f.example); const ways = [];
         if (!whole || kindOf(f.example)) for (const loc of learn(f.example, { text: line })) if (['prefix', 'suffix', 'kind'].includes(loc.by)) ways.push({ name: f.name, in: loc });
         if (whole) {
+          if (codeForm(line)) ways.push({ name: f.name, code: codeForm(line) });
           for (const m of line.matchAll(/\S*\d\S*\s+(\p{L}[\p{L}-]*)/gu)) ways.push({ name: f.name, in: { by: 'suffix', label: m[1] }, whole: true });
           if (n > 1) ways.push({ name: f.name, below: norm(row.lines[n - 1]) });
           ways.push({ name: f.name, off: n });
         }
-        /* The way that gives the example here and fills the most other rows. */
-        return ways.filter((w) => same(inRow(w, row), f.example)).map((w) => [rows.filter((r) => w.off == null && inRow(w, r)).length, w]).sort((x, y) => y[0] - x[0]).map((x) => x[1])[0] || null;
+        /* The way that gives the example here and fills the most other rows. A postcode counts for more: the words around an
+           address ("Hairdressers", the town) are gone as soon as the input is another trade or town. */
+        return ways.filter((w) => same(inRow(w, row), f.example)).map((w) => [rows.filter((r) => w.off == null && inRow(w, r)).length * (w.code ? 1.25 : 1), w]).sort((x, y) => y[0] - x[0]).map((x) => x[1])[0] || null;
       });
       if (cols.every(Boolean)) return { anchor: a, cols };
     }

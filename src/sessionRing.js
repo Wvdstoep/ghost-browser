@@ -97,7 +97,7 @@ const DOM_LIST_JS = `(function(){
   var out=[];var keep=[];
   [].slice.call(document.querySelectorAll(sel)).forEach(function(e){
     var cs=getComputedStyle(e); if(cs.display==='none'||cs.visibility==='hidden')return;
-    var t=(e.innerText||e.value||'').trim().replace(/\s+/g,' ').slice(0,200);
+    var t=(e.innerText||e.value||'').trim().replace(/\\s+/g,' ').slice(0,200);
     var l=(e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.getAttribute('title')||'').slice(0,200);
     if(!t&&!l&&e.tagName!=='INPUT'&&e.tagName!=='TEXTAREA')return;
     keep.push(e); out.push({tag:e.tagName.toLowerCase(),type:e.getAttribute('type')||'',role:e.getAttribute('role')||'',text:t,label:l,href:e.href||''});

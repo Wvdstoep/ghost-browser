@@ -237,7 +237,7 @@ async function search(page, query, { recentDays = null, settle = 1200 } = {}) {
     // Real zero: the page loaded, has content, and simply lists nothing. Say which it is, and show
     // the first line of the page so a reader can tell at a glance.
     return { query, results: [], url: where, empty: true,
-             error: `No results were listed for "${query}". The page did load (it starts: "${text.trim().slice(0, 120).replace(/s+/g, ' ')}") — so this is a genuine empty result, not a broken search.` };
+             error: `No results were listed for "${query}". The page did load (it starts: "${text.trim().slice(0, 120).replace(/\s+/g, ' ')}") — so this is a genuine empty result, not a broken search.` };
   }
   return { query, results, url: where };
 }
