@@ -285,7 +285,7 @@ function createHandler({ requestApi, toolset = tools, complianceConnected = () =
         let known = '';
         if (replays && /^(browser|app)_/.test(tool.name)) {
           try { known = replays.observe({ client: req.client, tool: tool.name, args, data: result.data, sessionId: args.sessionId }) || ''; } catch { known = ''; }
-          if (tool.name === 'browser_read' && result.data) { delete result.data.links; delete result.data.h1; }   // for the recording, not for the answer
+          if (tool.name === 'browser_read' && result.data) { delete result.data.links; delete result.data.h1; delete result.data.labels; }   // for the recording, not for the answer
         }
         // A session that had timed out was reopened for this call: say so, the page was loaded again.
         const notes = [require('./sessionRevive').revivedNote(result.revived), known].filter(Boolean);

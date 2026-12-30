@@ -145,13 +145,31 @@ function waitTextJs(text) {
   return {found:true,url:location.href,link:link,near:near}})()`;
 }
 
+/*
+ * THE TEXT OF A PAGE, WITHOUT TOUCHING IT (found live 2026-12-30). The reader removed every style, script and icon from
+ * the real page to get at the text, so after one read Google Maps stood there unstyled, buttons over each other, and
+ * the next click went to a broken page. innerText leaves out what is not shown by itself. It also took the FIRST main
+ * part only: Maps has two next to each other (the results and the opened business), so the phone number was never read.
+ */
+const PAGE_TEXT_JS = `(function(){
+  var shown=function(e){var r=e.getBoundingClientRect();return r.width>1&&r.height>1};
+  var text=function(e){return String(e.innerText||'').replace(/\\n{3,}/g,'\\n\\n').trim()};
+  var all=[].slice.call(document.querySelectorAll('main,[role="main"]')).filter(shown);
+  var top=all.filter(function(e){return !all.some(function(o){return o!==e&&o.contains(e)})});
+  if(!top.length){var arts=[].slice.call(document.querySelectorAll('article')).filter(shown);if(arts.length===1)top=arts}
+  var out=top.map(text).filter(Boolean).join('\\n\\n');
+  return out||(document.body?text(document.body):'')})()`;
+
 /* THE LINKS AND THE HEADING OF A PAGE (replayRows.js): a website stands behind the word "Website", not in the text. */
 const LINKS_JS = `(function(){var out=[],seen={},as=document.querySelectorAll('a[href]');
   for(var i=0;i<as.length&&out.length<400;i++){var a=as[i],h=a.href||'';if(!/^(https?|mailto|tel):/.test(h))continue;
     var t=String(a.innerText||'').replace(/\\s+/g,' ').trim().slice(0,160),l=String(a.getAttribute('aria-label')||a.getAttribute('title')||'').replace(/\\s+/g,' ').trim().slice(0,160),k=t+'|'+l+'|'+h;
     if(seen[k])continue;seen[k]=1;out.push({t:t,l:l,h:h.slice(0,1000)})}
-  var hs=document.querySelectorAll('h1'),h1='';for(var j=0;j<hs.length&&!h1;j++){var r=hs[j].getBoundingClientRect();if(r.width>0&&r.height>0)h1=String(hs[j].innerText||'').replace(/\\s+/g,' ').trim().slice(0,300)}
-  return {links:out,h1:h1}})()`;
+  /* with two headings (Maps: Results, and the business) the one the title names */
+  var hs=document.querySelectorAll('h1'),h1='';for(var j=0;j<hs.length;j++){var r=hs[j].getBoundingClientRect();if(r.width>0&&r.height>0){var ht=String(hs[j].innerText||'').replace(/\\s+/g,' ').trim().slice(0,300);if(ht&&(!h1||String(document.title).indexOf(ht)===0))h1=ht}}
+  /* buttons that are not links, by their full label: a feed app cuts the text it shows, not the label */
+  var labels=[],bs=document.querySelectorAll('[role="button"][aria-label],[role="link"][aria-label]');for(var b=0;b<bs.length&&labels.length<400;b++){if(bs[b].href)continue;var x=String(bs[b].getAttribute('aria-label')).replace(/\\s+/g,' ').trim().slice(0,300);if(x&&!seen['#'+x]){seen['#'+x]=1;labels.push(x)}}
+  return {links:out,h1:h1,labels:labels}})()`;
 
 /* What the focused field holds now, as text. */
 const FIELD_TEXT_JS = `(function(){var a=document.activeElement;if(!a||a===document.body)return {text:null};
@@ -342,7 +360,7 @@ const CONSOLE_JS = `(function(){var c=window.__gbErr;
 const LOADED_AT_JS = '(typeof performance!=="undefined"&&performance.timeOrigin?Math.round(performance.timeOrigin):null)';
 
 module.exports = {
-  LINKS_JS,
+  LINKS_JS, PAGE_TEXT_JS,
   PICK, SPOT, slotRef, elementRef, stateJs, findTextJs, spotJs, fieldsJs, COMMIT_JS, insertTextJs, SELECT_ALL_JS,
   pointJs, scriptClickJs, LINE_BREAK_JS, focusInJs, FIELD_TEXT_JS, BACK_JS, goJs, waitTextJs,
   FOCUS_PREVIOUS_JS, IMAGES_JS, imageDataJs, uploadTargetJs, uploadChunkJs, uploadFinishJs, CONSOLE_JS, LOADED_AT_JS,

@@ -198,7 +198,7 @@ function createRunner({ store, recorder, requestApi, now = Date.now, wait = (ms)
     const flat = text.replace(/\s+/g, ' ').trim();
     if (run.changed && step.sample && step.sample.length > 200 && flat.slice(0, 1500) === step.sample) run.doubts.push(`Step ${step.n}: the page is word for word the one from the recording, although the inputs are different. The new input may not have been used.`);
     run.seenText += ` ${norm(d.url)} ${norm(flat)}`;
-    const page = { url: d.url, title: d.title, h1: d.h1, links: d.links, text };
+    const page = { url: d.url, title: d.title, h1: d.h1, links: d.links, labels: d.labels, text };
     if (step.fields) { const row = readRow(step.fields, page); for (const [k, x] of Object.entries(row)) if (x || !run.row[k]) run.row[k] = x; run.row.link = run.row.link || d.url || ''; run.rowRead = true; }
     if (step.list) addRows(run, readList(step.list, page));
     run.lastFlat = flat.slice(0, 3000);
@@ -209,7 +209,7 @@ function createRunner({ store, recorder, requestApi, now = Date.now, wait = (ms)
 
   function addRows(run, rows) {
     for (const row of rows) {
-      const key = rowKey(row, run.columns[0]);
+      const key = rowKey(row, run.columns[0], run.columns);
       if (run.rows.length >= ROWS_MAX || run.rowKeys.has(key)) continue;
       run.rowKeys.add(key); run.rows.push(row);
     }
@@ -434,7 +434,7 @@ function createRunner({ store, recorder, requestApi, now = Date.now, wait = (ms)
     const names = batch.replay.inputs.map((i) => i.name); const seen = new Set(); const rows = [];
     const cols = batch.replay.columns || [];
     for (const r of batch.parts) for (const row of r.rows) {
-      const key = rowKey(row, cols[0]); if (seen.has(key)) continue; seen.add(key);   // a shop between two towns is one lead
+      const key = rowKey(row, cols[0], cols); if (seen.has(key)) continue; seen.add(key);   // a shop between two towns is one lead
       rows.push({ ...row, ...Object.fromEntries(names.filter((n) => !(n in row)).map((n) => [n, r.values[n]])) });
     }
     const ended = batch.parts.filter((r) => r.state !== 'running');

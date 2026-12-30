@@ -8678,12 +8678,7 @@ app.get('/v1/sessions/:id/content', async (req, res) => {
     const linked = req.query.links === '1';
     if (s.ring) { const part = readPart(await sessionRing.content(s), req.query); return res.json(linked && !part.notice ? { ...part, ...(await sessionRing.links(s)) } : part); }
     const facts = linked ? await s.page.evaluate(require('./ringPage').LINKS_JS).catch(() => ({ links: [], h1: '' })) : {};
-    const content = await s.page.evaluate(() => {
-      const junk = document.querySelectorAll('script, style, noscript, svg, iframe');
-      junk.forEach((n) => n.remove());
-      const main = document.querySelector('main, article, [role="main"]') || document.body;
-      return (main.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
-    });
+    const content = await s.page.evaluate(require('./ringPage').PAGE_TEXT_JS);
     res.json({ ...readPart({ url: s.page.url(), title: await s.page.title().catch(() => ''), content }, req.query), ...facts });
   } catch (e) { fail(res, e); }
 });

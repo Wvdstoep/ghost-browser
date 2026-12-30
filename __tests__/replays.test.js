@@ -462,6 +462,43 @@ describe('Rows, for every result, for many inputs', () => {
     expect(out.rows[1]).toEqual({ name: 'Shop B Goes', reviews: '12', link: 'https://dir.example/shop/Shop%20B%20Goes' });
   });
 
+  it('Facebook groups on the phone: no links, names over two lines, details cut off, two groups with one name', () => {
+    const { learnList, readList, rowKey } = require('../src/replayRows');
+    const page = {
+      url: 'https://www.facebook.com/search_results/?q=x', h1: 'x in groups', links: [{ t: 'Chrome', l: '', h: 'https://www.facebook.com/wui/action/?a=1' }],
+      text: 'x in groups\nNear me\nMy groups\nStart Up\nPublic · 46K members · 10+ posts a...\nJoin\nAmbition\nPublic · 54K members · 90+ posts a...\nJoin\nAmbition\nPublic · 16K members · 10+ posts a...\nJoin\nTraders of Weert, Roermond,\nEindhoven and around\nPublic · 1.1K members · 2 posts a d...\nJoin\nJOBS SOUTH\nPublic · 38K members · 3 posts a day\nJoin\nStart Up Eindhoven\nPublic · 16 members\nJoin\nSellers: Allegro,\nAmazon, Etsy , Tik tok, sho...\nPublic · 304 members\nJoin\nLoading…',
+      labels: ['Back', 'Start Up, Public · 46K members · 10+ posts a day', 'Join, Start Up', 'Ambition, Public · 54K members · 90+ posts a day', 'Join, Ambition', 'Ambition, Public · 16K members · 10+ posts a day', 'Traders of Weert, Roermond, Eindhoven and around, Public · 1.1K members · 2 posts a day', 'JOBS SOUTH, Public · 38K members · 3 posts a day', 'Start Up Eindhoven, Public · 16 members', 'Sellers: Allegro, Amazon, Etsy , Tik tok, shops and more, Public · 304 members'],
+    };
+    const want = [
+      { group: 'Start Up', details: 'Public · 46K members · 10+ posts a day' }, { group: 'Ambition', details: 'Public · 54K members · 90+ posts a day' }, { group: 'Ambition', details: 'Public · 16K members · 10+ posts a day' },
+      { group: 'Traders of Weert, Roermond, Eindhoven and around', details: 'Public · 1.1K members · 2 posts a day' }, { group: 'JOBS SOUTH', details: 'Public · 38K members · 3 posts a day' }, { group: 'Start Up Eindhoven', details: 'Public · 16 members' }, { group: 'Sellers: Allegro, Amazon, Etsy , Tik tok, shops and more', details: 'Public · 304 members' }];
+    for (const details of ['Public · 38K members · 3 posts a day', 'Public · 38K members · 3 posts...']) {
+      const got = learnList([{ name: 'group', example: 'JOBS SOUTH' }, { name: 'details', example: details }], page);
+      expect(got.error).toBeUndefined();
+      expect(readList(got.list, page)).toEqual(want);
+    }
+    expect(new Set(want.map((r) => rowKey(r, 'group', ['group', 'details']))).size).toBe(7);
+    expect(rowKey(want[0], 'group')).toBe(rowKey({ ...want[0], details: 'Public · 47K members' }, 'group'));   // for a schedule: one member more is nothing new
+    // without labels it still finds every row, only as short as the page shows it
+    const { list } = learnList([{ name: 'group', example: 'JOBS SOUTH' }, { name: 'details', example: 'Public · 38K members · 3 posts a day' }], { ...page, labels: [] });
+    expect(readList(list, { ...page, labels: [] })).toHaveLength(7);
+  });
+
+  it('a directory with rows of different height, an advert between them and a website per row', () => {
+    const { learnList, readList } = require('../src/replayRows');
+    const rows = [['Bold Barber', '', 'Main 16, 10-035 Town', 'http://bold.example/'], ['Afro Look', '5.0\n(2 reviews)', 'Side 3, 10-521 Town', 'http://afro.example/'], ['Anna B', '1.0\n(1 review)', 'Low 21, 10-601 Town', ''], ['Bold Barber', '', 'Other 9, 10-001 Town', 'http://bold2.example/']];
+    const page = {
+      url: 'https://dir.example/barber/town', title: 'Barbers', h1: 'Barbers',
+      text: `Barbers\nNews\n${rows.map((r, i) => `${r[0]}\n${r[1] ? `${r[1]}\n` : ''}Hairdressers\n${r[2]}\nphone\nwww${i === 0 ? '\nBogus Advert\nCall 882806221' : ''}`).join('\n')}\n5.0\n05.10.2021\nGood`,
+      links: [{ t: 'News', l: '', h: 'https://dir.example/a/news.html' }, ...rows.flatMap((r, i) => [{ t: r[0], l: `See details ${r[0]}`, h: `https://dir.example/town,street_${'abcd'[i]}/shop-${'abcd'[i]}.html` }, { t: 'phone', l: '', h: `https://dir.example/town,street_${'abcd'[i]}/shop-${'abcd'[i]}.html#p` }, ...(r[3] ? [{ t: 'www', l: '', h: r[3] }] : []), ...(i === 0 ? [{ t: 'Bogus Advert', l: '', h: 'http://advert.example/' }] : [])])],
+    };
+    const got = learnList([{ name: 'name', example: 'Afro Look' }, { name: 'address', example: 'Side 3, 10-521 Town' }, { name: 'website', example: 'http://afro.example/' }], page);
+    expect(got.error).toBeUndefined();
+    expect(readList(got.list, page).map((r) => [r.name, r.address, r.website, r.link.slice(-6)])).toEqual(rows.map((r, i) => [r[0], r[2], r[3], `${'abcd'[i]}.html`]));
+    // a review date is not a telephone number
+    expect(learnList([{ name: 'name', example: 'Afro Look' }, { name: 'phone', example: '05.10.2021' }], page).error).toBeTruthy();
+  });
+
   it('a column that went empty everywhere is a doubt, not a success', async () => {
     const site = directory(log); const w = setup(site); const h = await oneShop(w); const r = w.save(h.sid, leads);
     const read = site.read; site.read = () => read().replace(/Phone: \S+/g, 'Call us');

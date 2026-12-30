@@ -75,7 +75,7 @@ function createRecorder({ dir, now = Date.now }) {
         if (a.offset) return null;   // the next part of the same page: the replay reads it whole
         /* The page itself, for "phone is this number here" at saving (replayRows.js); the last ten reads are enough. */
         const reads = r.steps.filter((s) => s.do === 'read' && s.page); if (reads.length >= 10) delete reads[0].page;
-        const page = { url: d0(data, 'url'), title: d0(data, 'title'), h1: d0(data, 'h1'), text: String((data && (data.content || data.text)) || '').slice(0, 20000), links: Array.isArray(data && data.links) ? data.links.slice(0, 400) : [] };
+        const page = { url: d0(data, 'url'), title: d0(data, 'title'), h1: d0(data, 'h1'), text: String((data && (data.content || data.text)) || '').slice(0, 20000), links: Array.isArray(data && data.links) ? data.links.slice(0, 400) : [], labels: Array.isArray(data && data.labels) ? data.labels.slice(0, 400) : [] };
         return { do: 'read', ...(a.glance ? { glance: true } : {}), page, sample: String((data && (data.content || data.text)) || '').replace(/\s+/g, ' ').trim().slice(0, 1500) };
       }
       case 'browser_extract_product': return { do: 'product' };

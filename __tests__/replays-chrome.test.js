@@ -63,7 +63,7 @@ const SHOP = (q) => `<!doctype html><title>Shop</title><form action="/shop"><inp
     app.post('/v1/sessions/:id/click', S(async (s, b) => { const t = await spot(s, b.index); await s.page.mouse.click(t.x, t.y); await s.page.waitForLoadState('domcontentloaded'); return { url: s.page.url() }; }));
     app.post('/v1/sessions/:id/type', S(async (s, b) => { const t = await spot(s, b.index); await s.page.mouse.click(t.x, t.y, { clickCount: 3 }); await s.page.keyboard.type(b.text); if (b.submit) { await s.page.keyboard.press('Enter'); await s.page.waitForLoadState('domcontentloaded'); } return { url: s.page.url() }; }));
     app.post('/v1/sessions/:id/keys', S(async (s, b) => { if (b.key === 'Back') await s.page.goBack(); else await s.page.keyboard.press(b.key); return { url: s.page.url() }; }));
-    app.get('/v1/sessions/:id/content', S(async (s) => ({ ...(await s.page.evaluate(ringPage.LINKS_JS)), url: s.page.url(), title: await s.page.title(), content: await s.page.evaluate(() => (document.querySelector('main') || document.body).innerText) })));
+    app.get('/v1/sessions/:id/content', S(async (s) => ({ ...(await s.page.evaluate(ringPage.LINKS_JS)), url: s.page.url(), title: await s.page.title(), content: await s.page.evaluate(ringPage.PAGE_TEXT_JS) })));
     app.get('/v1/sessions/:id/status', S(async (s) => ({ url: s.page.url(), title: await s.page.title(), humanCheck: false })));
     app.post('/v1/sessions/:id/scroll', S(async (s, b) => { await s.page.mouse.wheel(0, b.dy); return { url: s.page.url() }; }));
     const keys = new Map([['test-key-1', { key: 'test-key-1', owner: 'dana', plan: 'team', maxConcurrent: 3 }]]);
@@ -74,6 +74,19 @@ const SHOP = (q) => `<!doctype html><title>Shop</title><form action="/shop"><inp
     replays.routes(app, (q, _r, next) => { q.client = { owner: 'dana' }; next(); }, express.json());
   }, 60000);
   afterAll(async () => { if (browser) await browser.close(); if (server) await new Promise((ok) => { server.close(ok); server.closeAllConnections(); }); if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('reading a page changes nothing on it, and reads both main parts of a map', async () => {
+    const ctx = await browser.newContext(); const page = await ctx.newPage();
+    await page.setContent('<title>Salon Lux - Maps</title><style>.x{color:rgb(1,2,3)}</style><div role=main><h1>Results</h1><p class=x>Salon Lux 4.8</p></div><div role=main><h1>Salon Lux</h1><p>035 123 4567</p><main>inner</main></div><div role=main style="display:none">hidden part</div><svg width=9 height=9></svg><script>1</script>');
+    const before = await page.content();
+    const text = await page.evaluate(ringPage.PAGE_TEXT_JS); const facts = await page.evaluate(ringPage.LINKS_JS);
+    expect(await page.content()).toBe(before);
+    expect(text).toContain('Salon Lux 4.8'); expect(text).toContain('035 123 4567'); expect(text).not.toContain('hidden part'); expect(text.match(/inner/g)).toHaveLength(1);
+    expect(facts.h1).toBe('Salon Lux');
+    await page.setContent('<article>first card</article><article>second card</article>');
+    expect(await page.evaluate(ringPage.PAGE_TEXT_JS)).toContain('second card');   // a feed of cards is the whole page, not its first card
+    await ctx.close();
+  });
 
   it('a feed app without links: search, tab, visit a group, write and post; then another topic and another text', async () => {
     const { sessionId } = await tool('browser_open');
