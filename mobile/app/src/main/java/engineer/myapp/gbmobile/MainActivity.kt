@@ -207,7 +207,8 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         startLogShipper()
         // The last run died inside the on-device model: say why and where, once (LlmCrashReport).
         LlmCrashReport.takeReport(this)?.let { report ->
-            vm.log("! $report")
+            // Line by line: the hub keeps a line up to 2,000 characters, and the system-log part must arrive whole.
+            report.lines().filter { it.isNotBlank() }.forEach { vm.log("! $it") }
             b.root.post {
                 try {
                     android.app.AlertDialog.Builder(this).setTitle("Ghost Browser stopped last time")

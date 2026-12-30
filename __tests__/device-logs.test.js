@@ -68,7 +68,12 @@ describe('the hub routes and the phone sender', () => {
     expect(llm).toMatch(/trace\("loading the model/); expect(llm).toMatch(/trace\("generating \(prompt/);
     expect(main).toMatch(/LlmCrashReport\.crumb\(this, "\$\{model\.id\}: \$step"\); vm\.log\("· model/);
     expect(main).toMatch(/LlmCrashReport\.idle\(this\)/);
-    expect(main).toMatch(/LlmCrashReport\.takeReport\(this\)\?\.let \{ report ->\n\s+vm\.log\("! \$report"\)/);
+    expect(main).toMatch(/report\.lines\(\)\.filter \{ it\.isNotBlank\(\) \}\.forEach \{ vm\.log\("! \$it"\) \}/);
+    // 1.35 still crashed and the trace showed other threads: decode the CRASHING thread and read the system log.
+    expect(crash).toMatch(/val th = threads\[tid\] \?: return null/);
+    expect(crash).toMatch(/f == 14 && wt == 2 -> abortMsg = String\(r\.bytes\(\)\)/);
+    expect(crash).toMatch(/exec\(arrayOf\("logcat", "-d", "-v", "time", "-t", "3000"\)\)/);
+    expect(crash).toMatch(/check failed\|mediapipe\|tflite/);
     expect(crash).toMatch(/getHistoricalProcessExitReasons\(ctx\.packageName, 0, 10\)/);
     expect(crash).toMatch(/recent\.firstOrNull \{ it\.processName == ctx\.packageName \}/);
     expect(crash).toMatch(/ApplicationExitInfo\.REASON_CRASH_NATIVE -> "native crash"/);
