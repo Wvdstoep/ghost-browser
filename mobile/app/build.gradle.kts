@@ -11,8 +11,8 @@ android {
         applicationId = "engineer.myapp.gbmobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 161
-        versionName = "1.41"
+        versionCode = 162
+        versionName = "1.42"
     }
 
     buildTypes {
@@ -45,6 +45,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.mediapipe:tasks-genai:0.10.24")   // on-device Gemma (LLM Inference)
+    implementation(project(":litertlm"))                          // on-device Gemma 4 (.litertlm files)
     // --- whole-page translation ON THE PHONE (owner 2026-12-02): page text never leaves the device ---
     implementation("com.google.mlkit:translate:17.0.3")      // offline translation, ~30 MB pack per language
     implementation("com.google.mlkit:language-id:17.0.6")    // which language a page is in (bundled model)
@@ -66,4 +67,11 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
+}
+
+// :litertlm brings Kotlin 2.x libraries along. They are fine at RUN time (a newer stdlib runs older code), but the 1.9.24
+// compiler cannot read them, so everything it compiles against stays on 1.9.
+configurations.matching { it.name.endsWith("CompileClasspath") }.configureEach {
+    resolutionStrategy.force("org.jetbrains.kotlin:kotlin-stdlib:1.9.24", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3", "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.3")
 }

@@ -24,7 +24,8 @@ class GbViewModel(app: Application) : AndroidViewModel(app) {
         set(v) { sp.edit().putString("task", v).apply() }
 
     // --- on-device model ---
-    var selectedModel: String get() = sp.getString("selModel", "qwen-0_5b") ?: "qwen-0_5b"
+    // Never chosen: Gemma 4, unless this phone already runs the old default.
+    var selectedModel: String get() = sp.getString("selModel", null) ?: if (ModelManager(getApplication()).isReady("qwen-0_5b")) "qwen-0_5b" else "gemma4-e2b"
         set(v) { sp.edit().putString("selModel", v).apply() }
     var customUrl: String get() = sp.getString("customUrl", "") ?: ""
         set(v) { sp.edit().putString("customUrl", v).apply() }

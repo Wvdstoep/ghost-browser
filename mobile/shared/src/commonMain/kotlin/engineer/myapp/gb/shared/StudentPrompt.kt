@@ -135,6 +135,9 @@ object StudentPrompt {
     data class Hit(val title: String, val url: String, val source: String, val snippet: String)
 
     /** google(query), worded as agent.js words it: the one-line summary and the numbered results. */
+    /** The address shown for a result known only by its site: numbered, so two results on one site stay two. */
+    fun siteResult(site: String, n: Int): String = if (site.isBlank()) "" else site.trimEnd('/') + "/#result-$n"
+
     fun googleObs(q: String, hits: List<Hit>): Obs {
         if (hits.isEmpty()) return Obs("read", "google \"$q\" — 0 result(s)", content = "Nothing came back for \"$q\". Try different words, or fewer of them.")
         val list = hits.mapIndexed { i, x -> "[${i + 1}] ${x.title}" + (if (x.source.isNotBlank()) "  (${x.source})" else "") + "\n    ${x.url}\n    ${x.snippet}" }.joinToString("\n\n")

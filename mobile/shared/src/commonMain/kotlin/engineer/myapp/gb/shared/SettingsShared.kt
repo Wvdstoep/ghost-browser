@@ -491,7 +491,7 @@ private fun ModelSection(ui: AiModelUi, act: AiModelActions, local: LocalModelUi
                 Text(local.status.value, color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 if (h.onDownloadLocalModel != null) SPrimary(if (local.status.value.contains("✓")) "Re-download" else "Download", onClick = h.onDownloadLocalModel)
             }
-            SNote("On a phone the small models (0.5–1.5B) often loop on multi-step tasks and are slow; they are for offline, private use. For security recon you do not need a model at all — run the whole-recon scan (it uses no agent and no model). For stronger agent work, leave the on-device model off and use the cluster model.")
+            SNote("Gemma 4 finishes jobs such as finding businesses with their phone numbers; it needs about 2.5 GB of space and a minute or more per job. The small models (0.5 to 1.5B) are quicker but often loop on jobs with several steps. A security scan needs no model at all: run the whole-recon scan.")
             if (local.progress.value in 0..100) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = { local.progress.value / 100f }, modifier = Modifier.fillMaxWidth(), color = Brand)

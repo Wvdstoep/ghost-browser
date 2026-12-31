@@ -151,8 +151,8 @@ describe('the trained agent model is one tap on the phone', () => {
   /* 2026-12-30: round r-my92lg2b-9qo9 converted to gb-agent.task (516,094,641 bytes) and hosted on the
      download page. The catalog entry is what the phone downloads; its size is the progress fallback. */
   const catalog = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
-  it('points at the shared model on the download page, first in the list, ChatML', () => {
-    const first = catalog.slice(catalog.indexOf('val models = listOf('), catalog.indexOf('"qwen-0_5b"'));
+  it('points at the shared model on the download page, ChatML', () => {
+    const first = catalog.slice(catalog.indexOf('"gb-agent"'), catalog.indexOf('"qwen-0_5b"'));
     expect(first).toMatch(/"gb-agent", "Ghost Browser agent — trained · no token · ~520 MB", 522,/);
     expect(first).toMatch(/"https:\/\/my-app\.engineer\/download\/ghost-browser\/model\/gb-agent\.task"/);
     expect(first).toMatch(/"chatml"/);
@@ -225,7 +225,7 @@ describe('the trained model is driven the way it was trained', () => {
   it('only the trained model takes the student path, with 4096 tokens and greedy decoding', () => {
     expect(cat).toMatch(/maxTokens = 1280, trained = true/);
     expect(main).toMatch(/LocalLlm\(this, models\.path\(vm\.selectedModel\), model\.family, model\.maxTokens, greedy = model\.trained,/);
-    expect(main).toMatch(/if \(model\.trained\) reply = runStudent\(brain, text, vm\.currentProfile\.value \?: "default", host, model\.maxTokens\)\n\s+else AgentCore\.run\(host\)/);
+    expect(main).toMatch(/else if \(model\.trained\) reply = runStudent\(local!!, text, vm\.currentProfile\.value \?: "default", host, model\.maxTokens\)\n\s+else AgentCore\.run\(host\)/);
     expect(llm).toMatch(/setTopK\(1\)\.setTemperature\(0\.0f\)/);
     expect(llm).toMatch(/\.setMaxTokens\(maxTokens\)/);
   });
@@ -252,5 +252,46 @@ describe('a replaced model never meets the old weight cache', () => {
     const at = llm.indexOf('ModelCache.prepare(java.io.File(modelPath), listOf(ctx.cacheDir))');
     expect(at).toBeGreaterThan(0);
     expect(at).toBeLessThan(llm.indexOf('LlmInference.createFromOptions('));
+  });
+});
+
+describe('Gemma 4 on the phone (2026-12-31)', () => {
+  /* The job test: Gemma 4 E2B did the steps of every job, the 0.5B and 1.5B none. It runs in another engine (LiteRT-LM). */
+  const cat = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ModelManager.kt');
+  const gemma = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'GemmaLlm.kt');
+  it('is the first model in the list and downloads without a token', () => {
+    const first = cat.slice(cat.indexOf('val models = listOf('), cat.indexOf('"gb-agent"'));
+    expect(first).toMatch(/"gemma4-e2b"/);
+    expect(first).toMatch(/https:\/\/huggingface\.co\/litert-community\/gemma-4-E2B-it-litert-lm\/resolve\/main\/gemma-4-E2B-it\.litertlm/);
+    expect(first).not.toMatch(/, true/);
+  });
+  it('a dropped download goes on where it stopped', () => {
+    expect(cat).toMatch(/setRequestProperty\("Range", "bytes=\$had-"\)/);
+    expect(cat).toMatch(/FileOutputStream\(tmp, append\)/);
+  });
+  it('a graphics chip that takes the app down is not tried again: noted BEFORE the load, on disk', () => {
+    expect(gemma.indexOf('putString(key, "trying").commit()')).toBeGreaterThan(0);
+    expect(gemma.indexOf('putString(key, "trying").commit()')).toBeLessThan(gemma.indexOf('GemmaEngine.load(modelPath, true'));
+    expect(gemma).toMatch(/== "trying"\) sp\.edit\(\)\.putString\(key, "cpu"\)\.commit\(\)/);
+  });
+  it('the answer is checked against what was read, and the page is read as a list', () => {
+    expect(main).toMatch(/fun reply\(answer: String\) = GemmaSteps\.checked\(answer, read\)\.also \{ logStep\("answer", it\) \}/);
+    expect(main).toMatch(/logStep\("calls \$name", a\.toString\(\)\)/);   // the hub keeps the phone's log: every step can be read back
+    // A finish without the numbers the owner asked for goes back to the model, twice at most; the best answer is kept.
+    expect(main).toMatch(/if \(more == null \|\| sentBack >= 2\) return reply\(best\)/);
+    expect(main).toMatch(/window\.__gb\.entries\(\)/);
+  });
+  it('the chat can be used without a Ghost Browser connection when the model is on the phone (Send stayed grey)', () => {
+    const screen = mobile('shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'AssistantScreen.kt');
+    expect(screen).toMatch(/fun canAnswer\(\) = connected\.value \|\| onDevice\.value\.isNotBlank\(\)/);
+    expect(screen).toMatch(/Composer\(live != null, ui\.canAnswer\(\)/);
+    expect(screen).toMatch(/if \(!ui\.canAnswer\(\)\) ConnectCard/);
+    expect(main).toMatch(/onSetUseLocal = \{[^}]*showOnDeviceModel\(\) \}/);
+    expect((main.match(/^ +showOnDeviceModel\(\)$/gm) || []).length).toBe(2);
+  });
+  it('downloading a model also chooses it (Gemma was downloaded and the old small model went on answering)', () => {
+    const dl = main.slice(main.indexOf('private fun startModelDownload('), main.indexOf('private fun doSignIn('));
+    expect(dl.indexOf('vm.selectedModel = m.id')).toBeGreaterThan(0);
+    expect(dl.indexOf('vm.selectedModel = m.id')).toBeLessThan(dl.indexOf('models.download('));
   });
 });

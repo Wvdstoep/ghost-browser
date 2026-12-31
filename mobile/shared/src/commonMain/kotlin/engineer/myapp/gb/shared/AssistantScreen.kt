@@ -51,6 +51,9 @@ class AssistantUi {
     val error = mutableStateOf("")            // last transport error, shown once under the timeline
     val connected = mutableStateOf(false)     // a cluster is configured and answering
     val model = mutableStateOf("")            // the model the agent runs on (for the header)
+    /** The model on this device that answers instead (its name), "" = none. It needs no Ghost Browser connection. */
+    val onDevice = mutableStateOf("")
+    fun canAnswer() = connected.value || onDevice.value.isNotBlank() || selectedAgent.value == "recon"
     /** Platform decoder for a step's inlined picture (data: url → bitmap); null = cannot show pictures. */
     var decodeImage: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)? = null
     /** THE BACKDROP: the browser the agent works in, live behind the chat while a turn runs; the last
@@ -482,7 +485,7 @@ fun AssistantScreen(ui: AssistantUi, act: AssistantActions, modifier: Modifier =
                 // selectedAgent is user-controlled via AgentToggleBar and HistorySheet
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     item {
-                        if (!ui.connected.value && ui.selectedAgent.value != "recon") ConnectCard(act.onConnect)
+                        if (!ui.canAnswer()) ConnectCard(act.onConnect)
                         else if (chat == null || chat.turns.isEmpty()) EmptyState(agentType = ui.selectedAgent.value, targetUrl = targetAppUrl,
                             clusterConnected = ui.connected.value, onSelectChip = { composerText = it },
                             onOpenAppMap = { showAppMap = true }, onOpenAppManager = { showAppManager = true })
@@ -494,7 +497,7 @@ fun AssistantScreen(ui: AssistantUi, act: AssistantActions, modifier: Modifier =
                     if (ui.error.value.isNotBlank()) item(key = "err") { ErrorRow(ui.error.value) }
                     item { Spacer(Modifier.height(6.dp)) }
                 }
-                Composer(live != null, ui.connected.value || ui.selectedAgent.value == "recon", text = composerText, onTextChange = { composerText = it }, onSend = { prompt -> act.onSend(prompt); composerText = "" })
+                Composer(live != null, ui.canAnswer(), text = composerText, onTextChange = { composerText = it }, onSend = { prompt -> act.onSend(prompt); composerText = "" })
             }
         }
         if (history) HistorySheet(ui.chats.value, chat?.id, initialAgent = ui.selectedAgent.value, onOpen = { id -> val c = ui.chats.value.firstOrNull { it.id == id }; if (c != null && c.agentType.isNotBlank()) ui.selectedAgent.value = c.agentType; act.onOpen(id); history = false }, onDelete = act.onDelete, onNewWithAgent = { agent -> ui.selectedAgent.value = agent; act.onNewWithAgent?.invoke(agent) ?: act.onNew(); history = false }, onClose = { history = false })
@@ -602,6 +605,7 @@ private fun Header(chat: AssistantChatView?, live: AssistantLive?, ui: Assistant
                 if (live != null) { PulseDot(Brand); Spacer(Modifier.width(6.dp)) }
                 val sub = when {
                     live != null -> (live.steps.lastOrNull()?.label ?: "Thinking…") + (ui.backdropProfile.value.takeIf { it.isNotBlank() }?.let { " · in $it" } ?: "")
+                    ui.onDevice.value.isNotBlank() && ui.selectedAgent.value != "recon" -> "on this device · ${ui.onDevice.value}"
                     ui.model.value.isNotBlank() -> "on Ghost Browser · ${ui.model.value}"
                     ui.connected.value -> "on Ghost Browser"
                     else -> "not connected"
@@ -1056,7 +1060,7 @@ private fun LiveCard(live: AssistantLive, onStop: () -> Unit, decode: ((String) 
             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 val stopping = live.status == "stopping"
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (stopping) "Stopping…" else live.steps.lastOrNull()?.label ?: "Thinking it through…", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(if (stopping) "Stopping…" else live.steps.lastOrNull()?.label ?: live.status.takeIf { live.jobId.startsWith("local-") && it.endsWith("…") || it.endsWith("two.") } ?: "Thinking it through…", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Text(if (secs >= 60) "${secs / 60}m ${secs % 60}s" else "${secs}s", color = cs.onSurfaceVariant, fontSize = 11.sp)
                 }
                 if (live.tasks.isNotEmpty()) {

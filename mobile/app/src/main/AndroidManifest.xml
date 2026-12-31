@@ -27,6 +27,10 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.GBMobile">
 
+        <!-- the phone's graphics chip, for the on-device model (LiteRT-LM); optional, the processor is the fallback -->
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

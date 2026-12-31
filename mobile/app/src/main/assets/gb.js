@@ -236,6 +236,52 @@
       if (c) c.style.display = (d || '');
       return t;
     },
+    /* THE LIST ON THIS PAGE, ONE ENTRY PER LINE (2026-12-31). A directory's flat text runs one business's address into the
+     * next one's name, and a small model then gives a number to its neighbour. Any page: the largest run of look-alike
+     * siblings with more than one line each. What nearly every entry repeats ("0 reviews", "Update details") is left out.
+     * '' when the page has no such list; the caller then reads text(). */
+    entries: function () {
+      var BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|BUTTON|DD|DIV|DL|DT|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|SECTION|TABLE|TD|TH|TR|UL)$/;
+      var SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|SELECT|TEXTAREA)$/i, memo = new Map();
+      var linesOf = function (el) {
+        if (memo.has(el)) return memo.get(el);
+        var out = [], cur = '', end = function () { var t = cur.replace(/\s+/g, ' ').trim(); if (t) out.push(t); cur = ''; };
+        (function walk(n) {
+          for (var c = n.firstChild; c; c = c.nextSibling) {
+            if (c.nodeType === 3) { cur += c.nodeValue; continue; }
+            if (c.nodeType !== 1 || SKIP.test(c.tagName) || c.id === '__gbmarks') continue;
+            var st = getComputedStyle(c); if (st.display === 'none' || st.visibility === 'hidden') continue;
+            var b = BLOCK.test(c.tagName) || /^(block|flex|grid|list-item|table)/.test(st.display);
+            if (b) end(); else cur += ' '; walk(c); if (b) end(); else cur += ' ';
+          }
+        })(el);
+        end(); memo.set(el, out); return out;
+      };
+      var best = null, all = document.body ? document.body.querySelectorAll('*') : [];
+      for (var i = -1; i < all.length && i < 6000; i++) {
+        var p = i < 0 ? document.body : all[i]; if (!p || p.children.length < 4) continue;
+        if (p.closest('nav,header,footer,select')) continue;
+        var groups = {};
+        for (var k = 0; k < p.children.length; k++) {
+          var ch = p.children[k]; if (SKIP.test(ch.tagName)) continue;
+          var key = ch.tagName + '.' + String(ch.getAttribute('class') || '').trim().split(/\s+/)[0]; (groups[key] = groups[key] || []).push(ch);
+        }
+        for (var g in groups) {
+          if (groups[g].length < 4) continue;
+          var items = [], chars = 0, many = 0;
+          groups[g].forEach(function (el) { var l = linesOf(el), n = l.join(' ').length; if (n >= 12 && n <= 1500) { items.push(l); chars += n; if (l.length > 1) many++; } });
+          if (items.length >= 4 && many * 2 >= items.length && (!best || chars > best.chars)) best = { items: items, chars: chars };
+        }
+      }
+      if (!best || best.chars < linesOf(document.body).join(' ').length * 0.3) return '';   // an article with a few side blocks is not a list
+      var count = {}; best.items.forEach(function (l) { l.filter(function (x, n) { return l.indexOf(x) === n; }).forEach(function (x) { count[x] = (count[x] || 0) + 1; }); });
+      var contact = /\d[\d\s().-]{7,}\d|\S@\S+\.\S/;
+      return best.items.map(function (l) {
+        var keep = l.filter(function (x, n) { return l.indexOf(x) === n && count[x] < best.items.length * 0.5 && /[\p{L}\p{N}]/u.test(x) && (/\d/.test(x) ? !/^\d+\.$/.test(x) : x.length > 3); }), out = [], len = 0;
+        keep.forEach(function (x) { x = x.slice(0, 110); if (len + x.length <= 260 || (contact.test(x) && len < 500)) { out.push(x); len += x.length + 3; } });
+        return out.join(' | ');
+      }).filter(Boolean).map(function (x, n) { return (n + 1) + '. ' + x; }).join('\n').slice(0, 20000);
+    },
     /* Extract post-like text blocks from a feed (Facebook etc.). Runs via injected script, so it works
      * where page-CSP blocks eval and where body.innerText is empty (feed text lives in nested divs).
      * Heuristic: a block with real text that carries a post signal (comment/like count, a timestamp,

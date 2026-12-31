@@ -18,7 +18,7 @@ process.env.PROFILE_DIR = mkdtempSync(join(tmpdir(), 'gb-sources-'));
 const require = createRequire(import.meta.url);
 const sw = require('../src/sourceWatch');
 const feed = require('../src/watcherFeed');
-const src = (f) => readFileSync(fileURLToPath(new URL('../src/' + f, import.meta.url)), 'utf8');
+const src = (f) => readFileSync(fileURLToPath(new URL('../src/' + f, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
 const publicLookup = async () => [{ address: '93.184.216.34' }];
 const res = (status, body, headers = {}) => ({

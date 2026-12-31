@@ -48,6 +48,7 @@ import engineer.myapp.gb.shared.DeviceOpt
 import engineer.myapp.gb.shared.ToolSpec
 import engineer.myapp.gbmobile.ui.GbTheme
 import engineer.myapp.gb.shared.RunSheet
+import engineer.myapp.gb.shared.GemmaSteps
 import engineer.myapp.gb.shared.StudentPrompt
 
 /**
@@ -720,8 +721,14 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         return false
     }
 
+    /** A search result whose wrapped link would not name its page in time: the address the model was shown → Google's own link. */
+    private val googleLinks = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     override fun navigate(url: String): String {
         var u = url.trim(); if (u.isEmpty()) return currentUrl()
+        // Google's link only leads somewhere for a visitor who comes from the results page.
+        val via = googleLinks[u]; if (via != null) u = via
+        fun WebView.go(to: String) { if (via != null) loadUrl(to, mapOf("Referer" to "https://www.google.com/")) else loadUrl(to) }
         if (!u.startsWith("http") && !u.startsWith("file:")) u = "https://$u"
         u = mobileFbUrl(u)
         val fu = u; val target = cmdTarget(); commandNavAt = System.currentTimeMillis()
@@ -729,14 +736,14 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
            loaded. The load must start first; one that never starts is asked for once more. */
         if (cmdWeb != null) {   // a background profile browser: no shared latch, gate on content instead
             var t0 = System.currentTimeMillis()
-            runOnUiThread { target.loadUrl(fu) }
-            if (!awaitStart(target, t0, 8000)) { t0 = System.currentTimeMillis(); runOnUiThread { target.loadUrl(fu) }; awaitStart(target, t0, 8000) }
+            runOnUiThread { target.go(fu) }
+            if (!awaitStart(target, t0, 8000)) { t0 = System.currentTimeMillis(); runOnUiThread { target.go(fu) }; awaitStart(target, t0, 8000) }
             Thread.sleep(1200); waitSettle(9000); return targetUrl()
         }
         val latch = CountDownLatch(1); loadLatch = latch
         val t0 = System.currentTimeMillis()
-        runOnUiThread { shellUi.url.value = fu; web.loadUrl(fu) }
-        if (!awaitStart(web, t0, 8000)) runOnUiThread { web.loadUrl(fu) }
+        runOnUiThread { shellUi.url.value = fu; web.go(fu) }
+        if (!awaitStart(web, t0, 8000)) runOnUiThread { web.go(fu) }
         latch.await(25, TimeUnit.SECONDS); Thread.sleep(400)
         waitSettle(6000)   // lazy-loaded pages (Facebook) fire onPageFinished on a skeleton — wait for real content
         return currentUrl()
@@ -1878,6 +1885,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun buildBrain(): Llm? {
         return if (vm.useLocal) {
             if (!models.isReady(vm.selectedModel)) { vm.log("! on-device model not downloaded — Agent tab → Download"); null }
+            else if (ModelCatalog.byId(vm.selectedModel).family == "gemma4") GemmaLlm(this, models.path(vm.selectedModel)) { step -> LlmCrashReport.crumb(this, "${vm.selectedModel}: $step"); vm.log("· model ${vm.selectedModel}: $step") }
             else LocalLlm(this, models.path(vm.selectedModel), ModelCatalog.byId(vm.selectedModel).family)
         } else {
             // Cloud: by default use the CLUSTER's LLM — no key needed on the phone (and it dodges the
@@ -2135,6 +2143,85 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         return "I stopped after ${StudentPrompt.MAX_TURNS} steps without finishing.\n\n" + StudentPrompt.soFar(seen)
     }
 
+    /** GEMMA 4 DOES THE JOB: its own tool calls, one at a time, in one conversation (GemmaSteps). */
+    /** Stop for a run on this phone. It must not wait in agentExec: the run it stops is what keeps that thread busy. */
+    @Volatile private var localStop = false
+    @Volatile private var gemmaChat: engineer.myapp.gb.litertlm.GemmaEngine.Chat? = null
+    private fun stopLocalTurn() {
+        localStop = true
+        ASSIST.chat.value?.let { c -> ASSIST.chat.value = c.copy(live = c.live?.copy(status = "stopping")) }
+        try { gemmaChat?.cancel() } catch (e: Exception) { vm.log("· stop: ${e.message}") }
+    }
+
+    private fun runGemma(brain: GemmaLlm, goal: String, host: AgentHost, crumb: (String) -> Unit): String {
+        val engine = brain.ensure(); val tools = GemmaSteps.TOOLS.map { it.json }
+        val done = HashSet<String>(); val read = ArrayList<String>(); var again = 0
+        fun soFar() = if (read.isEmpty()) "I found nothing I can report." else "The last thing I read:\n${read.last().take(1500)}"
+        fun stopped() = "Stopped.\n\n" + soFar()
+        if (localStop) return stopped()
+        var best = ""; var sentBack = 0
+        // Every step in the phone's log, which the hub keeps: a wrong answer can be read back there, call by call.
+        fun logStep(what: String, text: String) = vm.log("· model $what: " + text.replace(Regex("\\s+"), " ").trim().take(600))
+        fun reply(answer: String) = GemmaSteps.checked(answer, read).also { logStep("answer", it) }
+        logStep("job", goal)
+        var chat = engine.chat(GemmaSteps.SYSTEM, tools, GemmaSteps.ANSWER); gemmaChat = chat
+        try {
+            crumb("reading the job"); var said = chat.say(goal); brain.worked()
+            repeat(GemmaSteps.MAX_TURNS) {
+                if (localStop) return stopped()
+                val raw = if (said.names.isEmpty()) GemmaSteps.rawCall(said.text) else null
+                if (said.names.isEmpty() && raw == null) return reply(if (best.isNotBlank() && GemmaSteps.numbers(best) >= GemmaSteps.numbers(said.text)) best else said.text.ifBlank { "(no answer from the on-device model)" })
+                val name = raw?.first ?: said.names[0]; val a = JSONObject((raw?.second ?: said.args[0]) as Map<*, *>)
+                logStep("calls $name", a.toString())
+                if (name == "finish") {
+                    val answer = a.optString("answer").ifBlank { soFar() }
+                    if (best.isBlank() || GemmaSteps.numbers(answer) > GemmaSteps.numbers(best)) best = answer
+                    val more = GemmaSteps.missing(goal, best)
+                    if (more == null || sentBack >= 2) return reply(best)
+                    // Twice at most: a number that is nowhere stays "not found".
+                    sentBack++; crumb("thinking: the answer lacks what was asked, looking further")
+                    said = if (chat.tokens() + GemmaSteps.ANSWER * 2 > GemmaSteps.WINDOW) {
+                        gemmaChat = null; chat.close(); chat = engine.chat(GemmaSteps.SYSTEM, tools, GemmaSteps.ANSWER); gemmaChat = chat
+                        chat.say(GemmaSteps.restart(goal, read + "Your answer so far:\n$best\n\n$more", GemmaSteps.WINDOW - GemmaSteps.ANSWER * 2 - GemmaSteps.tokensOf(GemmaSteps.SYSTEM) * 2))
+                    } else if (raw != null) chat.say(more) else chat.toolResult(name, more)
+                    return@repeat
+                }
+                host.pushToolCall(name, a.toString())
+                val key = "$name $a"
+                val res = if (name !in setOf("scroll", "look") && key in done) {
+                    if (++again >= 3) return if (best.isNotBlank()) reply(best) else "I kept repeating the same step ($name), so I stopped.\n\n" + soFar()
+                    GemmaSteps.AGAIN
+                } else try { gemmaTool(name, a) } catch (e: Exception) { "$name failed: ${e.message}".take(300) }
+                // A click or a typed word changes the page, so the same read afterwards is a new one.
+                if (name == "click" || name == "type" || name == "scroll") done.clear()
+                done.add(key)
+                host.pushToolResult(name, res.take(400)); logStep("got from $name (${res.length} characters)", res)
+                if (localStop) return stopped()
+                if (res != GemmaSteps.AGAIN && (name == "google" || name == "read_page" || name == "look")) read.add(res)
+                crumb("thinking after $name (${chat.tokens()} tokens so far)")
+                said = if (chat.tokens() + GemmaSteps.tokensOf(res) + GemmaSteps.ANSWER > GemmaSteps.WINDOW) {
+                    gemmaChat = null; chat.close(); chat = engine.chat(GemmaSteps.SYSTEM, tools, GemmaSteps.ANSWER); gemmaChat = chat
+                    chat.say(GemmaSteps.restart(goal, read, GemmaSteps.WINDOW - GemmaSteps.ANSWER * 2 - GemmaSteps.tokensOf(GemmaSteps.SYSTEM) * 2))
+                } else chat.toolResult(name, res)
+            }
+            return if (best.isNotBlank()) reply(best) else "I stopped after ${GemmaSteps.MAX_TURNS} steps without finishing.\n\n" + soFar()
+        } catch (e: Exception) { if (localStop) return stopped() else throw e }
+        finally { gemmaChat = null; try { chat.close() } catch (e: Exception) {} }
+    }
+
+    private fun gemmaTool(name: String, a: JSONObject): String = when (name) {
+        "google" -> studentGoogle(a.optString("query")).content.orEmpty()
+        "read_page" -> {
+            val url = a.optString("url").trim(); if (url.isNotBlank() && url != lastUrl) navigate(url)
+            waitSettle(6000)
+            GemmaSteps.page(jsText(evalGb("document.title")), lastUrl, jsText(evalGb("window.__gb.entries()")), jsText(evalGb("window.__gb.text()")))
+        }
+        "look" -> studentLook().let { it.text + "\n" + it.marks.orEmpty().take(6000) }
+        "click", "type" -> { val o = studentTool(name, a.apply { put("index", a.optDouble("index", 0.0).toInt()) }); (o?.text ?: "done") + "\nThe page is now: $lastUrl. Read it with read_page without a url." }
+        "scroll" -> { studentTool("scroll", a); "scrolled down" }
+        else -> "There is no tool $name."
+    }
+
     /** A JS string result (evaluateJavascript hands back JSON) as plain text. */
     private fun jsText(v: String): String = try { (org.json.JSONTokener(v).nextValue() as? String) ?: v } catch (e: Exception) { v }
 
@@ -2169,26 +2256,27 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         if (j.optBoolean("consent")) return StudentPrompt.Obs("read", "google \"$q\" — SEARCH DID NOT RUN: Google asked for consent", content = "Google showed its consent page; the search did not run.")
         val rs = j.optJSONArray("results") ?: JSONArray()
         val hits = (0 until rs.length()).mapNotNull { rs.optJSONObject(it) }.take(5)
-        // The opaque links are followed off the page, all at once; one that does not answer keeps the site Google prints.
+        // The opaque links are followed off the page, all at once. One that does not answer is shown as the site Google prints
+        // plus its number, and opens through Google's own link: the bare site alone was the wrong page (2026-12-31, a directory's home page).
         val pool = java.util.concurrent.Executors.newFixedThreadPool(5)
         val urls = try {
-            hits.map { x -> pool.submit(java.util.concurrent.Callable { x.optString("url").ifBlank { resolveGoogle(x.optString("via")) }.ifBlank { x.optString("site") } }) }
-                .map { try { it.get(8, TimeUnit.SECONDS) } catch (e: Exception) { "" } }
+            hits.map { x -> pool.submit(java.util.concurrent.Callable { x.optString("url").ifBlank { resolveGoogle(x.optString("via")) } }) }
+                .map { try { it.get(16, TimeUnit.SECONDS) } catch (e: Exception) { "" } }
         } finally { pool.shutdownNow() }
-        val found = hits.mapIndexed { i, x -> StudentPrompt.Hit(x.optString("title"), urls[i].ifBlank { x.optString("site") }, x.optString("source"), x.optString("snippet")) }.filter { it.url.isNotBlank() }
+        val found = hits.mapIndexed { i, x -> StudentPrompt.Hit(x.optString("title"), urls[i].ifBlank { StudentPrompt.siteResult(x.optString("site"), i + 1).also { s -> if (s.isNotBlank() && x.optString("via").isNotBlank()) googleLinks[s] = x.optString("via") } }, x.optString("source"), x.optString("snippet")) }.filter { it.url.isNotBlank() }
         return StudentPrompt.googleObs(q, found)
     }
 
     /** Where Google's /goto wrapper leads: its 302 names the page, but only with the search page as referer and the cookies. */
     private fun resolveGoogle(via: String): String = try {
         val c = java.net.URL(via).openConnection() as java.net.HttpURLConnection
-        c.instanceFollowRedirects = false; c.connectTimeout = 5000; c.readTimeout = 5000
+        c.instanceFollowRedirects = false; c.connectTimeout = 8000; c.readTimeout = 8000
         c.setRequestProperty("Referer", "https://www.google.com/"); c.setRequestProperty("User-Agent", studentUa)
         cookiesFor("https://www.google.com/").let { if (it.isNotBlank()) c.setRequestProperty("Cookie", it) }
-        val to = if (c.responseCode in 300..399) c.getHeaderField("Location").orEmpty() else ""
+        val to = if (c.responseCode in 300..399) c.getHeaderField("Location").orEmpty() else "".also { vm.log("· a Google link answered ${c.responseCode} instead of its page") }
         c.disconnect()
         if (to.startsWith("http") && !Regex("^https?://([a-z0-9-]+\\.)*google\\.", RegexOption.IGNORE_CASE).containsMatchIn(to)) to else ""
-    } catch (e: Exception) { "" }
+    } catch (e: Exception) { vm.log("· a Google link did not answer: ${e.javaClass.simpleName}"); "" }
     private val studentUa: String by lazy { jsText(evalGb("navigator.userAgent")) }
 
     /** One trained tool on this phone. Null = the hub journals nothing the model sees for it (not in traceset.OBSERVE). */
@@ -2480,6 +2568,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun assistantOpen() {
         shellUi.switcherOpen.value = false; shellUi.screen.value = "agent"
         ASSIST.connected.value = vm.clusterUrl.trim().isNotEmpty() && vm.clusterKey.isNotBlank()
+        showOnDeviceModel()
         assistantHooksInstall()
         if (!ASSIST.connected.value) return
         assistantOpenLoad()
@@ -2506,6 +2595,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         shellUi.switcherOpen.value = false
         shellUi.screen.value = "agent"
         ASSIST.connected.value = vm.clusterUrl.trim().isNotEmpty() && vm.clusterKey.isNotBlank()
+        showOnDeviceModel()
         ASSIST.selectedAgent.value = "recon"
         ASSIST.chat.value = null
         assistantChatId = ""
@@ -2902,6 +2992,9 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         }
     }
 
+    /** The chat header and its Send button follow the on-device switch: with it on, no Ghost Browser connection is needed. */
+    private fun showOnDeviceModel() { ASSIST.onDevice.value = if (vm.useLocal) ModelCatalog.byId(vm.selectedModel).label.substringBefore(" —") else "" }
+
     /** One assistant turn on THIS phone with the downloaded model (see assistantSend). */
     private fun runLocalAssistantTurn(text: String) {
         val now = System.currentTimeMillis()
@@ -2913,26 +3006,32 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         if (!models.isReady(vm.selectedModel)) {
             val c = ASSIST.chat.value ?: return
             ASSIST.chat.value = c.copy(turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant",
-                "The on-device model is switched on, but $modelLabel is not downloaded on this phone yet. Download it in Settings ▸ AI model, or switch the on-device model off to use your cluster's model.", System.currentTimeMillis(), status = "blocked"))
+                "The on-device model is switched on, but $modelLabel is not downloaded on this phone yet. Download it in Settings ▸ AI model, or switch the on-device model off.", System.currentTimeMillis(), status = "blocked"))
             return
         }
         val model = ModelCatalog.byId(vm.selectedModel)
-        val brain = LocalLlm(this, models.path(vm.selectedModel), model.family, model.maxTokens, greedy = model.trained,
-            trace = { step -> LlmCrashReport.crumb(this, "${model.id}: $step"); vm.log("· model ${model.id}: $step") })
+        var onStep: (String) -> Unit = {}
+        val note = { step: String -> LlmCrashReport.crumb(this, "${model.id}: $step"); vm.log("· model ${model.id}: $step"); onStep(step) }
+        val gemma = if (model.family == "gemma4") GemmaLlm(this, models.path(vm.selectedModel), note) else null
+        val local = if (gemma == null) LocalLlm(this, models.path(vm.selectedModel), model.family, model.maxTokens, greedy = model.trained, trace = note) else null
+        val brain: Llm = gemma ?: local!!
         val steps = java.util.Collections.synchronizedList(mutableListOf<engineer.myapp.gb.shared.AssistantStep>())
         fun showLive(status: String) = runOnUiThread {
             val c = ASSIST.chat.value ?: return@runOnUiThread
             ASSIST.chat.value = c.copy(live = engineer.myapp.gb.shared.AssistantLive(jobId = "local-$now", status = status, iterations = steps.size,
                 tasks = emptyList(), steps = synchronized(steps) { steps.toList() }, startedAt = now))
         }
-        showLive("running on this phone · $modelLabel")
+        // The first load of a big model takes a minute or two: say so, instead of a silent "thinking".
+        onStep = { s -> if (localStop) Unit else if (s.startsWith("loading")) showLive("Loading $modelLabel… The first time this takes a minute or two.") else if (s.startsWith("reading") || s.startsWith("thinking")) showLive("Thinking it through…") }
+        localStop = false
+        showLive("Loading $modelLabel…")
         shellUi.agentBusy.value = true
         val roleName = roleForProfile(vm.currentProfile.value ?: "default")
         val base = phoneHost(brain, roleName)
         var reply = ""
         val host = object : AgentHost by base {
             override fun push(role: String, text: String) { if (role == "assistant" && text.isNotBlank()) reply = text }
-            override fun pushToolCall(name: String, argsJson: String) { steps.add(engineer.myapp.gb.shared.AssistantStep(name = name, label = name, args = argsJson.take(300), text = "")); showLive("running on this phone · $modelLabel") }
+            override fun pushToolCall(name: String, argsJson: String) { steps.add(engineer.myapp.gb.shared.AssistantStep(name = name, label = engineer.myapp.gb.shared.GemmaSteps.label(name, argsJson), args = argsJson.take(300), text = "")); showLive("running on this phone · $modelLabel") }
             override fun pushToolResult(name: String, result: String) {
                 synchronized(steps) { val i = steps.indexOfLast { it.name == name && it.text.isEmpty() }; if (i >= 0) steps[i] = steps[i].copy(text = result.take(400)) }
                 showLive("running on this phone · $modelLabel")
@@ -2942,11 +3041,12 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             var status = "done"
             try {
                 // The trained model speaks the protocol it was trained on (StudentPrompt); the stock models keep AgentCore's.
-                if (model.trained) reply = runStudent(brain, text, vm.currentProfile.value ?: "default", host, model.maxTokens)
+                if (gemma != null) reply = runGemma(gemma, text, host, note)
+                else if (model.trained) reply = runStudent(local!!, text, vm.currentProfile.value ?: "default", host, model.maxTokens)
                 else AgentCore.run(host)
             }
             catch (e: Throwable) { status = "error"; if (reply.isBlank()) reply = "The on-device model stopped: ${e.message}" }
-            finally { try { brain.close() } catch (e: Exception) {}; LlmCrashReport.idle(this) }
+            finally { try { gemma?.close(); local?.close() } catch (e: Exception) {}; LlmCrashReport.idle(this) }
             runOnUiThread {
                 val c = ASSIST.chat.value
                 if (c != null) ASSIST.chat.value = c.copy(live = null, turns = c.turns + engineer.myapp.gb.shared.AssistantTurn("assistant",
@@ -3416,7 +3516,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             onNewWithAgent = { type -> agentExec.execute { assistantNew(type) } },
             onOpen = { id -> agentExec.execute { assistantLoad(id) } },
             onDelete = { id -> agentExec.execute { apiAwait("DELETE", "/v1/assistant/chats/$id", null); assistantRefreshChats(); if (id == assistantChatId) { assistantChatId = ""; runOnUiThread { shellUi.assistant.chat.value = null } } } },
-            onStop = { agentExec.execute { val id = assistantChatId; if (id.isNotBlank()) { apiAwait("POST", "/v1/assistant/chats/$id/stop", "{}"); assistantLoad(id) } } },
+            onStop = { if (ASSIST.chat.value?.live?.jobId?.startsWith("local-") == true) stopLocalTurn() else agentExec.execute { val id = assistantChatId; if (id.isNotBlank()) { apiAwait("POST", "/v1/assistant/chats/$id/stop", "{}"); assistantLoad(id) } } },
             onCard = { c -> assistantCard(c) },
             onRefreshChats = { agentExec.execute { assistantRefreshChats() } },
             onSettings = { shellUi.aiSettingsOpen.value = true },
@@ -4173,6 +4273,8 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         // the hosted model was replaced and Re-download did nothing; this function used to stop early whenever the file existed).
         val url = if (m.id == "custom") vm.customUrl else m.url
         if (url.isBlank()) { vm.log("! paste a .task URL for the Custom option"); return }
+        // Whoever downloads a model wants THAT one to answer: before, only picking it in the list chose it, and the old one went on answering.
+        vm.selectedModel = m.id; showOnDeviceModel()
         settingsUi.modelProgress.value = 0; settingsUi.modelStatus.value = "downloading…"; vm.log("↓ downloading ${m.label}…")
         models.download(m.id, url, m.sizeMb, vm.hfToken,
             { p -> runOnUiThread { settingsUi.modelProgress.value = p; settingsUi.modelStatus.value = "downloading… $p%" } },
@@ -4381,7 +4483,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 ?: engineer.myapp.gb.shared.ProfileCard(name = profile, storage = wordOf(ProfileRegistry.find(vm.registry, profile)?.storage ?: Storage.PHONE))
             profileSetStorage(card, if (approved) "synced" else "device")
         },
-        onSetUseLocal = { vm.useLocal = it; settingsUi.useLocal.value = it },
+        onSetUseLocal = { vm.useLocal = it; settingsUi.useLocal.value = it; showOnDeviceModel() },
         onSelectModelIndex = { i -> settingsUi.modelIndex.value = i; vm.selectedModel = ModelCatalog.models.getOrElse(i) { ModelCatalog.models[0] }.id; refreshSettingsModel() },
         onDownloadModel = { startModelDownload(settingsUi.modelIndex.value) },
         onSetCustomModelUrl = { u -> vm.customUrl = u; settingsUi.customUrl.value = u },
