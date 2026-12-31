@@ -566,7 +566,9 @@ class WebRepo(private val scope: CoroutineScope, val st: WebState) {
         if (o == null || o.hasError()) return null
         val usable = o.obj("keyState").int("usable", -1)
         val state = if (usable >= 0) "$usable key(s) usable" else ""
-        return AiModelInfo(o.str("llmModel"), o.str("llmHost"), o.bool("keySet"), o.str("keyHint"), state, o.bool("keys2Set"))
+        return AiModelInfo(o.str("llmModel"), o.str("llmHost"), o.bool("keySet"), o.str("keyHint"), state, o.bool("keys2Set"),
+            off = o.bool("llmOff"), background = o.bool("llmBackground"),
+            accounts = (o["accounts"] as? kotlinx.serialization.json.JsonObject)?.mapNotNull { (k, v) -> (v as? kotlinx.serialization.json.JsonObject)?.let { x -> k to AiAccount(x.str("host"), x.str("model"), x.bool("keySet"), x.str("keyHint")) } }?.toMap() ?: emptyMap())
     }
     private suspend fun reloadModel() {
         st.aiModel.loading.value = true
@@ -592,9 +594,19 @@ class WebRepo(private val scope: CoroutineScope, val st: WebState) {
             st.aiModel.busy.value = false
             st.aiModel.note.value = if (o != null && !o.hasError()) "✓ $model answers" else "✗ ${o.str("error", "no answer").take(120)}"
         } },
+        // First the proof, then the save: a key or a model that does not answer never replaces one that does.
         onSave = { host, key, model -> scope.launch {
-            val o = jparse(api("PUT", "/v1/agent/settings", modelJson(host, key, model)))
-            st.aiModel.note.value = if (o != null && !o.hasError()) "✓ saved — the agent now runs on ${o.str("llmModel", model)}" else "✗ ${o.str("error", "no answer").take(120)}"
+            st.aiModel.busy.value = true; st.aiModel.note.value = "testing $model…"
+            val tested = jparse(api("POST", "/v1/agent/test", modelJson(host, key, model)))
+            val saved = if (tested != null && !tested.hasError()) jparse(api("PUT", "/v1/agent/settings", modelJson(host, key, model))) else tested
+            val o = if (saved != null && !saved.hasError()) jparse(api("PUT", "/v1/agent/settings", jbody { put("llmOff", kotlinx.serialization.json.JsonPrimitive(false)) })) else saved
+            st.aiModel.busy.value = false
+            st.aiModel.note.value = if (o != null && !o.hasError()) "✓ saved, your agent now uses ${o.str("llmModel", model)}" else "✗ not saved: ${o.str("error", "no answer").take(200)}"
+            reloadModel()
+        } },
+        onSet = { change -> scope.launch {
+            val o = jparse(api("PUT", "/v1/agent/settings", jbody { change.forEach { (k, v) -> put(k, if (v is Boolean) kotlinx.serialization.json.JsonPrimitive(v) else kotlinx.serialization.json.JsonPrimitive(v.toString())) } }))
+            if (o == null || o.hasError()) st.aiModel.note.value = "✗ ${o.str("error", "no answer").take(120)}"
             reloadModel()
         } },
         onSaveBackups = { backups -> scope.launch {

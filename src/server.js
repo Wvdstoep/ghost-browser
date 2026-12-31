@@ -196,7 +196,7 @@ const isOwner = (c) => !!(c && c.console && !c.scope);
 /* What the model must never see (llm.js maskMessages, roadmap I 2026-12-27): the deployment's keys and the secret settings. */
 llm.setSecretSource(() => {
   const st = (() => { try { return settingsStore.read() || {}; } catch { return {}; } })();
-  return [...[...keys.values()].map((k) => k && k.key), st.llmKey, st.gpuKey, st.modalTokenSecret, st.modalTokenId, st.screenSetKey, process.env.LEADFLOW_JWT_SECRET, process.env.RECORDER_PLATFORM_TOKEN];
+  return [...[...keys.values()].map((k) => k && k.key), ...settingsStore.allKeys(), st.gpuKey, st.modalTokenSecret, st.modalTokenId, st.screenSetKey, process.env.LEADFLOW_JWT_SECRET, process.env.RECORDER_PLATFORM_TOKEN];
 });
 /** The owner, or the deployment's own API key (the platform's services): not a minted token, connector, machine or watch key. */
 const trustedCaller = (c) => isOwner(c) || !!(c && c.owner && !c.device && !c.tokenId && !c.watchKey && !c.scope && !c.console);
@@ -3974,7 +3974,7 @@ async function judgeTick() {
   if (judging) return;
   const st = judge.load();
   if (!st.on) return;
-  const cfg = settingsStore.read();
+  const cfg = settingsStore.readAuto();
   if (!cfg.llmModel) return;
   const ks = agent.keyState(cfg);
   if (ks.total > 0 && ks.usable === 0) { st.lastWhy = 'the model allowance is spent — waiting'; judge.save(st); return; }
@@ -4542,7 +4542,7 @@ async function refillPrompts(want) {
   if (refillingPrompts) return { asked: false, why: 'already asking' };
   refillingPrompts = true;
   try {
-    const cfg = settingsStore.read();
+    const cfg = settingsStore.readAuto();
     if (!cfg.llmModel) return { asked: false, why: 'no model is configured' };
     const known = (agent.TOOLS || []).map((x) => (x.function || x).name).filter(Boolean);
     /* Thin means thin in SIGHTED examples: a tool with two thousand blind turns and none it can
@@ -4670,7 +4670,7 @@ app.post('/v1/training/practice', authed, (req, res) => {
 
 /** One ask of the teacher through the walks' key ring; null when no key can answer. */
 async function askRing(messages) {
-  const cfg = settingsStore.read();
+  const cfg = settingsStore.readAuto();
   if (!cfg.llmModel) return null;
   const { isSpent } = require('./keyring');
   const ring = agent.ringFor(cfg);
@@ -4704,7 +4704,8 @@ setInterval(() => {
     if (!practice.on() || practising) return;
     practising = true;
     try {
-      const cfg = settingsStore.read();
+      const cfg = settingsStore.readAuto();
+      if (!cfg.llmModel) return;
       const s = practice.load();
       const alive = harvest.liveFrom(jobs.jobs.values());
       const gate = practice.decide({ on: true, autoAct: !!cfg.autoAct, busy: false, live: 0, queued: 1, recent: s.recent, keys: agent.keyState(cfg) });
@@ -4767,6 +4768,7 @@ setInterval(() => {
       const PUBLIC = String(process.env.HARVEST_PROFILES || 'default,ghostbrowser,livetest,hn').split(',').map((x) => x.trim()).filter(Boolean);
       const alive = harvest.liveFrom(jobs.jobs.values());
       const free = PUBLIC.filter((p) => !alive.profiles.includes(p) && !profileBusy(p));
+      if (!settingsStore.readAuto().llmModel) return;
       const plan = harvest.decide({ on: true, live: alive.count, queue: s.queue, recent: s.recent, keys: agent.keyState(settingsStore.read()) });
       if (!plan.run) return;
       if (!free.length) return;
@@ -5644,7 +5646,7 @@ function makeRunAgent(client) {
   const owner = client.owner;
   const maxConcurrent = Math.max(client.maxConcurrent || 2, Number(process.env.MAX_CONTEXTS) || 8);
   return async ({ node, goal, autoApprove, workflowId, runId, context }) => {
-    const cfg = { ...settingsStore.read() };
+    const cfg = { ...(client.background ? settingsStore.readAuto() : settingsStore.read()) };
     // Auto-reply: when the owner has flipped an automation to auto-send, its acting steps approve
     // themselves instead of parking for a yes. The role's own judgment (skip your own post, skip
     // anyone you've already engaged) still runs — only the human approval of the final text is waived.
@@ -6307,7 +6309,7 @@ async function autoDraftFresh(wid, cfg = {}) {
       /* The SAME call the draft route makes, so a drafted-on-sweep offer and a drafted-by-hand one
          are the same object with the same price, the same pin and the same self-check. */
       const offer = await gigWatch.offerFor(it, {
-        settings: settingsStore.read(),
+        settings: settingsStore.readAuto(),
         pricing: gigWatch.configFor(wid),
         pinnedPayment: Number((it.fields || {}).payment) || 0,
       });
@@ -6356,7 +6358,7 @@ async function gscWatchTick(wf, owner, opts) {
   const due = gscWatch.duePass(cfg, Date.now(), opts || {});
   if (!due.due) { log.info(`[gsc-watch] ${wf.id}: skipped — ${due.why}`); return 0; }
   const startedAt = Date.now();
-  const c = { owner, maxConcurrent: 2, watch: true };
+  const c = { owner, maxConcurrent: 2, watch: true, background: !(opts && opts.force) };
   const run = await workflows.drive(wf, { runAgent: makeRunAgent(c), runRecon: makeRunRecon(), runVerify: makeRunVerify(c), runFetch: makeRunFetch(c), runScript: makeRunScript(c), persist: workflows.persistRun, runId: (opts && opts.runId) || `${wf.id}-${Date.now()}` });
 
   /* What the walk wrote down as it read, off the job itself — so a walk stopped halfway still counts. */
@@ -6749,7 +6751,7 @@ async function replyWatchTick(wf, owner, opts) {
     live.lastUsed = Date.now();
     return live.page;
   };
-  return gigReplies.tick(getPage, wf.id, { log: (m) => log.info(m), config: (opts && opts.config) || null, settings: settingsStore.read() });
+  return gigReplies.tick(getPage, wf.id, { log: (m) => log.info(m), config: (opts && opts.config) || null, settings: settingsStore.readAuto() });
 }
 
 /*
@@ -6784,7 +6786,7 @@ function watchHome(owner, profile, site) {
 async function postWatchTick(wf, owner, opts) {
   const feed = require('./watcherFeed'); const pw = require('./postWatch');
   let cfg = feed.getConfig(wf.id);
-  const llmCfg = settingsStore.read();
+  const llmCfg = opts && opts.force ? settingsStore.read() : settingsStore.readAuto();
   /* THE PASS RUNS IN THE WATCHERS' OWN BROWSER (src/watchProfile.js): a copy of the login profile, so
      the owner's browser stays free for walks, looks and the poster while a pass crawls. */
   const base = profiles.safeName(cfg.profile || 'facebook');
@@ -7751,7 +7753,7 @@ async function triggerFollowUps(wf, owner) {
       const input = { url: it.url, title: it.title, said: (it.fields && (it.fields.detail || it.fields.said)) || '', feedKey: it.key, feedWorkflowId: wf.id };
       let rres = null;
       try {
-        rres = await workflows.drive(flow, { runAgent: makeRunAgent({ owner, maxConcurrent: 2 }), runRecon: makeRunRecon(), runVerify: makeRunVerify({ owner, maxConcurrent: 2 }), runFetch: makeRunFetch({ owner, maxConcurrent: 2 }), runScript: makeRunScript({ owner, maxConcurrent: 2 }), input, persist: workflows.persistRun, runId: rid });
+        rres = await workflows.drive(flow, { runAgent: makeRunAgent({ owner, maxConcurrent: 2, background: true }), runRecon: makeRunRecon(), runVerify: makeRunVerify({ owner, maxConcurrent: 2 }), runFetch: makeRunFetch({ owner, maxConcurrent: 2 }), runScript: makeRunScript({ owner, maxConcurrent: 2 }), input, persist: workflows.persistRun, runId: rid });
       } catch (e) { log.error(`[follow-up] ${flow.id} on ${it.key}: ${e.message}`); }
       /* The draft, if one was made, was written onto the item at propose-time (agent.js draft-only).
          Decide the item's fate from what actually happened. */
@@ -8034,7 +8036,7 @@ async function scheduleTick() {
       continue;
     }
     const startedAtS = Date.now();
-    workflows.drive(wf, { runAgent: makeRunAgent({ owner, maxConcurrent: 2, watch: true }), runRecon: makeRunRecon(), runVerify: makeRunVerify({ owner, maxConcurrent: 2 }), runFetch: makeRunFetch({ owner, maxConcurrent: 2 }), runScript: makeRunScript({ owner, maxConcurrent: 2 }), persist: workflows.persistRun, runId: `${wf.id}-${Date.now()}` })
+    workflows.drive(wf, { runAgent: makeRunAgent({ owner, maxConcurrent: 2, watch: true, background: true }), runRecon: makeRunRecon(), runVerify: makeRunVerify({ owner, maxConcurrent: 2 }), runFetch: makeRunFetch({ owner, maxConcurrent: 2 }), runScript: makeRunScript({ owner, maxConcurrent: 2 }), persist: workflows.persistRun, runId: `${wf.id}-${Date.now()}` })
       .then((run) => { if (wf.kind === 'security') recordSecurityPass(wf, startedAtS, run); else { recordRolePass(wf, startedAtS, run); return triggerFollowUps(wf, owner); } })
       .catch((e) => log.error(`[workflow-sched] ${wf.id}: ${e.message}`))
       .finally(() => runningWatchers.delete(wf.id));
@@ -8050,7 +8052,7 @@ function nightlyTick() {
   try {
     const nightly = require('./nightly');
     if (!nightly.due()) return;
-    const cfg = settingsStore.read(); if (!cfg.llmModel) return;
+    const cfg = settingsStore.readAuto(); if (!cfg.llmModel) return;
     if (assistant.list().some((c) => c.running)) return;   // never on top of the owner's own turn; tomorrow then
     const day = nightly.markRun();
     const chat = assistant.create(`Nightly check ${day}`);
@@ -8101,7 +8103,7 @@ app.get('/v1/agent/settings', authed, (_req, res) => {
  * every page the agent reads would go there), or send the page screenshots elsewhere. Only the owner and the
  * deployment's own key change them now; the rest of the settings are unchanged.
  */
-const SENSITIVE_SETTINGS = /^(llm(Host|Key|Model)|studentHost|autoAct|autopilot|gpu|modal|publicUrl|screenSet(On|Url|Key)|routeThroughTailnet|singleBrowser|browserProfile|trainShare)/;
+const SENSITIVE_SETTINGS = /^(llm(Host|Key|Model|Off|Background|Forget)|studentHost|autoAct|autopilot|gpu|modal|publicUrl|screenSet(On|Url|Key)|routeThroughTailnet|singleBrowser|browserProfile|trainShare)/;
 app.put('/v1/agent/settings', authed, (req, res) => {
   const body = req.body || {};
   const touched = Object.keys(body).filter((k) => SENSITIVE_SETTINGS.test(k));
@@ -8122,7 +8124,7 @@ app.post('/v1/agent/models', authed, async (req, res) => {
   const cur = settingsStore.read();
   res.json(await llm.listModels({
     host: req.body?.llmHost || cur.llmHost,
-    key: req.body?.llmKey || cur.llmKey,
+    key: req.body?.llmKey || settingsStore.keyFor(req.body?.llmHost),   // the key saved for THAT provider, never another one's
   }));
 });
 
@@ -8150,7 +8152,7 @@ app.post('/v1/agent/test', authed, async (req, res) => {
       model: req.body?.llmModel || cur.llmModel,
       // Test the key being typed if there is one, otherwise the saved one — so it can be checked
       // before it is committed.
-      key: req.body?.llmKey || cur.llmKey,
+      key: req.body?.llmKey || settingsStore.keyFor(req.body?.llmHost),
     }));
   } catch (e) { res.status(e.status || 502).json({ error: e.message }); }
 });
@@ -8224,7 +8226,8 @@ app.post('/v1/agent/jobs', authed, async (req, res) => {
     }
   } catch (e) { log.warn(`[ring] gate could not decide (${e.message}) — letting the job run`); }
 
-  const cfg = settingsStore.read();
+  // Sent by a tool on its own (Master, Research, ...) = background work; one the owner pressed Approve on is theirs.
+  const cfg = unattended && !autoApprove ? settingsStore.readAuto() : settingsStore.read();
   if (llm.whyNoModel(cfg)) return res.status(409).json({ error: llm.whyNoModel(cfg), noModel: true });
 
   /*
@@ -8704,7 +8707,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   setTimeout(() => {
     try {
       const owner = consoleOwner(); if (!owner) return;
-      const n = workflows.recoverRuns({ runAgent: makeRunAgent({ owner, maxConcurrent: 2 }), runRecon: makeRunRecon(), runVerify: makeRunVerify({ owner, maxConcurrent: 2 }), runFetch: makeRunFetch({ owner, maxConcurrent: 2 }), persist: workflows.persistRun, log });
+      const n = workflows.recoverRuns({ runAgent: makeRunAgent({ owner, maxConcurrent: 2, background: true }), runRecon: makeRunRecon(), runVerify: makeRunVerify({ owner, maxConcurrent: 2 }), runFetch: makeRunFetch({ owner, maxConcurrent: 2 }), persist: workflows.persistRun, log });
       if (n) log.info(`[workflow] found ${n} interrupted run(s) to resume`);
     } catch (e) { log.error(`[workflow] recovery failed: ${(e && e.message) || e}`); }
     try { const n = recorder.adopt(); if (n) log.info(`[recorder] closed ${n} recording(s) a restart left open (playable partials)`); } catch (e) { log.warn(`[recorder] adopt: ${e.message}`); }

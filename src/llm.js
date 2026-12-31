@@ -1,5 +1,5 @@
 /**
- * llm.js — talking to Ollama, hosted or self-hosted.
+ * llm.js — talking to Ollama, hosted or self-hosted, and to the owner's own account at another provider.
  *
  * Ollama's own chat API rather than the OpenAI-compatible shim, because the native one is where
  * tool calling is documented and where the hosted models advertise it. The URL is a setting, so the
@@ -10,6 +10,11 @@
  * looks like an agent that decided to stop, and the person watching has no way to tell those apart.
  * Every failure here comes back as a message a human can act on: no key, wrong model, out of quota.
  */
+
+const { providerFetch, translatedProvider, failureKind, providerMessage } = require('./llm-providers');
+
+/* The other providers (Claude, OpenAI, Featherless, ... : llm-providers.js) answer through the same two Ollama paths:
+   providerFetch translates a call to their address, both ways. An Ollama address goes out as it always did. */
 
 const NET_TIMEOUT_MS = 120000;   // a large hosted model thinking about a full page is not fast
 
@@ -55,6 +60,7 @@ function maskMessages(messages) {
  */
 const NO_CREDIT_MS = 24 * 3600 * 1000;
 const NO_MODEL = 'This Ghost Browser has no AI model of its own. Let Claude do it through the connector, or use the model on your phone.';
+const KEPT = 'The AI key of this Ghost Browser is kept for what you ask yourself. To let schedules and other tools use it too, switch on "Also for automations" in Settings, AI model.';
 const noCredit = new Map();
 const creditKey = (host, key) => `${String(host || 'https://ollama.com').replace(/\/+$/, '')}\n${key || ''}`;
 /** Every key this configuration has is known to be without credit. */
@@ -64,6 +70,7 @@ function outOfCredit(cfg = {}, now = Date.now()) {
 }
 /** Why no job that needs a model can start here, or '' when one can. */
 function whyNoModel(cfg = {}, now = Date.now()) {
+  if (cfg.keptForOwner) return KEPT;
   if (!cfg.llmModel) return NO_MODEL;
   return outOfCredit(cfg, now) ? `The AI account of this Ghost Browser has no credit, so nothing that needs it can run. ${NO_MODEL.split('. ')[1]}` : '';
 }
@@ -77,6 +84,9 @@ async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET
     throw Object.assign(new Error('Ollama Cloud needs an API key — add one in the agent settings.'), { status: 400 });
   }
 
+  const provider = translatedProvider(base);
+  if (provider && !key) throw Object.assign(new Error(`${provider.name} needs an API key — add yours in Settings, AI model.`), { status: 400 });
+
   const account = creditKey(base, key);
   if ((noCredit.get(account) || 0) > Date.now()) throw Object.assign(new Error('the AI account has no credit (402) — not asked again until tomorrow'), { status: 402 });
 
@@ -87,7 +97,7 @@ async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET
 
   let r, text;
   try {
-    r = await fetchImpl(`${base}/api/chat`, {
+    r = await providerFetch(fetchImpl)(`${base}/api/chat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -119,6 +129,13 @@ async function chat({ host, model, key, messages, tools, signal, timeoutMs = NET
   if (!r.ok) {
     let detail = text.slice(0, 400);
     try { detail = JSON.parse(text).error || detail; } catch { /* not JSON, keep the raw body */ }
+    if (provider) {
+      detail = providerMessage(text) || `status ${r.status}`;
+      const kind = failureKind(r.status, text);       // Gemini and xAI refuse a key with a 400; a 403 can be about one model
+      if (kind === 'key') throw Object.assign(new Error(`${provider.name} did not accept the API key (${r.status}): ${detail}`), { status: 401 });
+      if (kind === 'access') throw Object.assign(new Error(`${provider.name} does not let this key use "${model}": ${detail}`), { status: 404 });
+      if (r.status === 402) throw Object.assign(new Error(`${provider.name} asks for credit or a subscription (402): ${detail}`), { status: 402 });
+    }
     // 401 and 404 are the two everybody hits, and neither error text explains itself.
     if (r.status === 401 || r.status === 403) {
       throw Object.assign(new Error(`the API key was rejected (${r.status}): ${detail}`), { status: 401 });
@@ -186,22 +203,29 @@ async function testConnection({ host, model, key }) {
 const KNOWN_CLOUD = ['gpt-oss:120b', 'gpt-oss:20b', 'qwen3-coder:480b', 'deepseek-v3.1:671b',
                      'kimi-k2:1t', 'glm-4.6', 'minimax-m2'];
 
-async function listModels({ host, key, timeoutMs = 20000 } = {}) {
+async function listModels({ host, key, timeoutMs = 20000, fetchImpl = fetch } = {}) {
   const base = String(host || 'https://ollama.com').replace(/\/+$/, '');
+  const provider = translatedProvider(base);
+  // Another provider's list is never guessed: these names are Ollama's.
+  const known = provider ? [] : KNOWN_CLOUD;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const r = await fetch(`${base}/api/tags`, {
+    const r = await providerFetch(fetchImpl)(`${base}/api/tags`, {
       headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       signal: ctl.signal,
     });
-    if (!r.ok) return { models: KNOWN_CLOUD, fetched: false, host: base, reason: `${base} answered ${r.status}` };
+    if (!r.ok) {
+      const kind = provider ? failureKind(r.status, await r.text()) : '';
+      const reason = kind === 'key' ? (key ? `${provider.name} did not accept this API key (${r.status})` : `${provider.name} needs your API key first`) : `${provider ? provider.name : base} answered ${r.status}`;
+      return { models: known, fetched: false, host: base, reason };
+    }
     const body = await r.json();
     const names = (body.models || []).map((m) => m.name || m.model).filter(Boolean);
-    if (!names.length) return { models: KNOWN_CLOUD, fetched: false, host: base, reason: 'the host listed nothing' };
+    if (!names.length) return { models: known, fetched: false, host: base, reason: 'the host listed nothing' };
     return { models: names.sort(), fetched: true, host: base };
   } catch (e) {
-    return { models: KNOWN_CLOUD, fetched: false, host: base, reason: e.name === 'AbortError' ? 'timed out' : e.message };
+    return { models: known, fetched: false, host: base, reason: e.name === 'AbortError' ? 'timed out' : e.message };
   } finally { clearTimeout(timer); }
 }
 

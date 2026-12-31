@@ -233,7 +233,7 @@ describe('no credential of this browser reaches a model', () => {
       fetchImpl: async (u, o) => { sent = JSON.parse(o.body); return { ok: true, status: 200, text: async () => JSON.stringify({ message: { content: 'ok' } }) }; } }).catch(() => {});
     expect(JSON.stringify(sent.messages)).not.toContain('topsecret-value-123');
     const server = src('server.js');
-    expect(server).toMatch(/llm\.setSecretSource\(\(\) => \{[\s\S]{0,400}st\.llmKey, st\.gpuKey, st\.modalTokenSecret/);
+    expect(server).toMatch(/llm\.setSecretSource\(\(\) => \{[\s\S]{0,400}settingsStore\.allKeys\(\), st\.gpuKey, st\.modalTokenSecret/);
     expect(server).toMatch(/messages: llm\.maskMessages\(msgs\)/);   // the student-model replay too
   });
 });

@@ -165,7 +165,10 @@ describe('Custom on-device model has a URL field', () => {
   const shared = fs.readFileSync(path.join(__dirname, '..', 'mobile', 'shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'SettingsShared.kt'), 'utf8').replace(/\r\n/g, '\n');
   const shell = mobile('app', 'src', 'main', 'java', 'engineer', 'myapp', 'gbmobile', 'ui', 'AppShell.kt');
   it('the shared Settings page shows a URL field when Custom is picked and reports every edit', () => {
-    expect(shared).toMatch(/if \(local\.isCustom\.value && h\.onSetCustomModelUrl != null\) \{[\s\S]{0,200}OutlinedTextField\(local\.customUrl\.value, \{ local\.customUrl\.value = it; h\.onSetCustomModelUrl\.invoke\(it\.trim\(\)\) \}/);
+    // The field lives on the "On this phone" card since the AI model became a carousel; Settings hands it the callback.
+    const card = fs.readFileSync(path.join(__dirname, '..', 'mobile', 'shared', 'src', 'commonMain', 'kotlin', 'engineer', 'myapp', 'gb', 'shared', 'AiModelCarousel.kt'), 'utf8').replace(/\r\n/g, '\n');
+    expect(card).toMatch(/if \(local\.isCustom\.value\) \{[\s\S]{0,200}OutlinedTextField\(local\.customUrl\.value, \{ local\.customUrl\.value = it; act\.onCustomUrl\(it\.trim\(\)\) \}/);
+    expect(shared).toMatch(/LocalModelActions\(h\.onSetUseLocal,[^\n]*\{ u -> h\.onSetCustomModelUrl\?\.invoke\(u\) \}\)/);
   });
   it('the phone marks Custom by its catalog id and fills the saved URL back in', () => {
     expect(shell).toMatch(/local\.isCustom\.value = engineer\.myapp\.gbmobile\.ModelCatalog\.models\.getOrNull\(ui\.modelIndex\.value\)\?\.id == "custom"/);

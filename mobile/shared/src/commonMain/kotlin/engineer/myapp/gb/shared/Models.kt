@@ -63,7 +63,13 @@ data class RecordingInfo(val id: String, val url: String, val title: String, val
 /** The model the agent runs on (GB's own settings, never the key): what the AI sheet shows. */
 data class AiModelInfo(val model: String, val host: String, val keySet: Boolean, val keyHint: String, val keyState: String = "",
                        val keys2Set: Boolean = false,   // whether a backup-key ring (llmKeys) is set
-                       val keys2Hint: String = "")      // the backups' last characters, to tell accounts apart
+                       val keys2Hint: String = "",
+                       val accounts: Map<String, AiAccount> = emptyMap(),   // what is saved per provider, see AiProviders
+                       val off: Boolean = false,          // switched off: Ghost Browser uses no model at all
+                       val background: Boolean = false)    // schedules and background jobs may use it too      // the backups' last characters, to tell accounts apart
+
+/** What Ghost Browser keeps for one provider. The key itself never comes back, only its last characters. */
+data class AiAccount(val host: String, val model: String, val keySet: Boolean, val keyHint: String)
 
 data class ChatMsg(val role: String, val content: String, val tool: String? = null)   // user | assistant | tool
 data class PlatformOpt(val label: String, val site: String, val profile: String, val signedIn: Boolean, val syncApproved: Boolean = false)

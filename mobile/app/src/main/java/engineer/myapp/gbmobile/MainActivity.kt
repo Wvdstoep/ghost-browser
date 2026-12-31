@@ -3371,9 +3371,21 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         val r = try { JSONObject(apiAwait("POST", "/v1/agent/test", aiModelBody(host, key, model))) } catch (e: Exception) { JSONObject().put("error", "no answer") }
         runOnUiThread { AIM.busy.value = false; AIM.note.value = if (r.has("error")) "✗ ${r.optString("error").take(120)}" else "✓ $model answers" }
     }
+    /* First the proof, then the save: a key or a model that does not answer never replaces one that does. */
     private fun aiModelSave(host: String, key: String, model: String) {
-        val r = try { JSONObject(apiAwait("PUT", "/v1/agent/settings", aiModelBody(host, key, model))) } catch (e: Exception) { JSONObject().put("error", "no answer") }
-        runOnUiThread { AIM.note.value = if (r.has("error")) "✗ ${r.optString("error").take(120)}" else "✓ saved — the agent now runs on ${r.optString("llmModel", model)}" }
+        runOnUiThread { AIM.busy.value = true; AIM.note.value = "testing $model…" }
+        fun ask(method: String, path: String, body: String) = try { JSONObject(apiAwait(method, path, body)) } catch (e: Exception) { JSONObject().put("error", "no answer") }
+        var r = ask("POST", "/v1/agent/test", aiModelBody(host, key, model))
+        if (!r.has("error")) r = ask("PUT", "/v1/agent/settings", JSONObject(aiModelBody(host, key, model)).put("llmOff", false).toString())
+        runOnUiThread {
+            AIM.busy.value = false; AIM.note.value = if (r.has("error")) "✗ not saved: ${r.optString("error").take(200)}" else "✓ saved, your agent now uses ${r.optString("llmModel", model)}"
+            if (!r.has("error")) { vm.useLocal = false; settingsUi.useLocal.value = false; showOnDeviceModel() }
+        }
+        aiModelLoad()
+    }
+    private fun aiModelSet(change: Map<String, Any>) {
+        val r = try { JSONObject(apiAwait("PUT", "/v1/agent/settings", JSONObject(change).toString())) } catch (e: Exception) { JSONObject().put("error", "no answer") }
+        if (r.has("error")) runOnUiThread { AIM.note.value = "✗ ${r.optString("error").take(120)}" }
         aiModelLoad()
     }
     /* The backup ring — a key from a different account, tried only after the first hits its limit. */
@@ -3566,6 +3578,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
             onTest = { host, key, model -> agentExec.execute { aiModelTest(host, key, model) } },
             onSave = { host, key, model -> agentExec.execute { aiModelSave(host, key, model) } },
             onSaveBackups = { backups -> agentExec.execute { aiModelSaveBackups(backups) } },
+            onSet = { change -> agentExec.execute { aiModelSet(change) } },
         ),
         hubCall = { method, path, body ->
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

@@ -302,7 +302,7 @@ class OperatorRun {
         }
         if (thought) this._event('thought', { text: thought.slice(0, 2000) });
         // the assistant turn, with its calls, in the provider's own shape
-        this.messages.push({ role: 'assistant', content, ...(reply.raw && reply.raw.message && reply.raw.message.tool_calls ? { tool_calls: reply.raw.message.tool_calls } : {}) });
+        this.messages.push({ role: 'assistant', content, ...(reply.raw && reply.raw.message && reply.raw.message.tool_calls ? { tool_calls: reply.raw.message.tool_calls } : {}), ...(reply.raw && reply.raw.message && reply.raw.message.reasoning_content ? { reasoning_content: reply.raw.message.reasoning_content } : {}) });
         if (!calls.length) {
           // a chat turn: prose with no tool IS the answer (the assistant's exit), no nudging
           if (this.finishSpec && this.finishSpec.proseIsReply && content.trim()) { this.report = { answer: content.trim() }; this.finalLine = `DONE: ${content.trim().slice(0, 600)}`; this.status = 'done'; this._persist(); break; }

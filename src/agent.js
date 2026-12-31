@@ -1756,7 +1756,7 @@ async function run({ job, session, settings, switchProfile = null, chat = llm.ch
         continue;
       }
 
-      messages.push({ role: 'assistant', content: reply.content || '', tool_calls: reply.raw?.message?.tool_calls || [] });
+      messages.push({ role: 'assistant', content: reply.content || '', tool_calls: reply.raw?.message?.tool_calls || [], ...(reply.raw?.message?.reasoning_content ? { reasoning_content: reply.raw.message.reasoning_content } : {}) });
 
       // A model that answers in prose with no tool call has usually stopped working without saying
       // so. Show whatever it said, then ask it plainly for the next action.

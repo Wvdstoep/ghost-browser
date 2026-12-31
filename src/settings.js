@@ -12,6 +12,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { providerForUrl } = require('./llm-providers');
 
 const FILE = path.join(process.env.PROFILE_DIR || '/profiles', 'settings.json');
 
@@ -26,6 +27,14 @@ const DEFAULTS = {
   /* NO MODEL ON THIS HUB (owner 2026-12-30: "only provider is the claude connector"). On, read() reports no model, so
      every path that needs one refuses at once instead of calling a provider; the model and keys saved here are kept. */
   llmOff: false,
+  /* WHAT THE MODEL MAY WORK ON. Off (the default, owner 2026-12-31) = only what a person asks for: the chat, a job or an
+     automation they start. Schedules, the judge, the collector, the nightly check and jobs another tool sends by itself
+     then find no model (readAuto). From 2026-11-10 to 12-30 the Master sent ~165 of those a day (keyword research,
+     pictures for pages) without anyone having switched them on; now the owner's own key would pay for them. */
+  llmBackground: false,
+  /* THE OTHER PROVIDERS' KEYS. llmHost/llmKey/llmKeys/llmModel are the provider in use; the ones used before wait here
+     by provider, so a switch back needs no typing and a key is never sent to another provider than its own. */
+  llmAccounts: {},
   /* A SECOND account, used only when the first is out of allowance for the period. One key meant
      one weekly limit took the browser, the builder and the master down together. */
   llmKeys: '',
@@ -141,14 +150,51 @@ function read() {
   return s.llmOff ? { ...s, llmModel: '' } : s;
 }
 
+/** The settings for work nobody asked for just now: no model when the owner keeps it for their own requests. */
+function readAuto() {
+  const s = read();
+  return s.llmBackground === true ? s : { ...s, llmModel: '', keptForOwner: !!s.llmModel };
+}
+
+/** One name per provider, whatever form its address has; an address we do not know is its own name. */
+const accountId = (host) => { const p = providerForUrl(host); return p ? p.id : String(host || '').replace(/\/+$/, ''); };
+/** The address as we store it: a known provider always the one of the table. */
+function canonicalHost(host) {
+  const p = providerForUrl(host);
+  if (!p) return String(host).trim().replace(/\/+$/, '');
+  return p.dialect === 'ollama' ? 'https://ollama.com' : p.baseUrl;
+}
+/** The key saved for this address, or null. Never the key of another provider. */
+function keyFor(host) {
+  const s = readRaw();
+  if (!host || accountId(host) === accountId(s.llmHost)) return s.llmKey || null;
+  return ((s.llmAccounts || {})[accountId(host)] || {}).key || null;
+}
+/** Every saved model key, for the mask that keeps them out of what a model reads. */
+function allKeys() {
+  const s = readRaw();
+  return [s, ...Object.values(s.llmAccounts || {}).map((a) => ({ llmKey: a.key, llmKeys: a.keys }))]
+    .flatMap((a) => [a.llmKey, ...String(a.llmKeys || '').split(',')]).map((k) => String(k || '').trim()).filter(Boolean);
+}
+
 function write(input = {}) {
   const cur = readRaw();
   const out = { ...cur };
   if (typeof input.llmHost === 'string' && /^https?:\/\/[^\s]+$/.test(input.llmHost.trim())) {
-    out.llmHost = input.llmHost.trim().replace(/\/+$/, '');
+    const host = canonicalHost(input.llmHost.trim()); const from = accountId(cur.llmHost); const to = accountId(host);
+    out.llmHost = host;
+    if (from !== to) {
+      const { [to]: next = {}, ...rest } = cur.llmAccounts || {};
+      out.llmAccounts = cur.llmKey || cur.llmKeys ? { ...rest, [from]: { host: cur.llmHost, key: cur.llmKey, keys: cur.llmKeys, model: cur.llmModel } } : rest;
+      out.llmKey = next.key || null; out.llmKeys = next.keys || '';
+      // Between two Ollama servers a model name can be the same; at another provider it never is.
+      const ollamaLike = (h) => { const p = providerForUrl(h); return !p || p.dialect === 'ollama'; };
+      out.llmModel = next.model || (ollamaLike(host) && ollamaLike(cur.llmHost) ? cur.llmModel : '');
+    }
   }
   if (typeof input.llmModel === 'string' && input.llmModel.trim()) out.llmModel = input.llmModel.trim().slice(0, 120);
   if (typeof input.llmOff === 'boolean') out.llmOff = input.llmOff;
+  if (typeof input.llmBackground === 'boolean') out.llmBackground = input.llmBackground;
   if (typeof input.llmKeys === 'string') out.llmKeys = input.llmKeys.trim().slice(0, 2000);
   if (typeof input.studentHost === 'string' && /^https?:\/\/[^\s]+$/.test(input.studentHost.trim())) out.studentHost = input.studentHost.trim().replace(/\/+$/, '');
   if (typeof input.studentModel === 'string') out.studentModel = input.studentModel.trim().slice(0, 120);
@@ -179,6 +225,10 @@ function write(input = {}) {
   // collapsing them would make the key impossible to remove.
   if (input.llmKey === null || input.llmKey === '') out.llmKey = null;
   else if (typeof input.llmKey === 'string' && input.llmKey.trim()) out.llmKey = input.llmKey.trim();
+  if (typeof input.llmForget === 'string' && input.llmForget) {
+    if (input.llmForget === accountId(out.llmHost)) { out.llmKey = null; out.llmKeys = ''; }
+    else { const { [input.llmForget]: gone, ...rest } = out.llmAccounts || {}; out.llmAccounts = rest; }
+  }
   if (typeof input.autoAct === 'boolean') out.autoAct = input.autoAct;
   if (typeof input.routeThroughTailnet === 'boolean') out.routeThroughTailnet = input.routeThroughTailnet;
   if (typeof input.singleBrowser === 'boolean') out.singleBrowser = input.singleBrowser;
@@ -207,9 +257,15 @@ function write(input = {}) {
 
 /** What the UI may see. */
 function redacted() {
-  const s = read();
+  const s = read(); const raw = readRaw();
+  const hint = (k) => (k ? `…${String(k).slice(-4)}` : null);
+  const accounts = Object.fromEntries(Object.entries({ ...raw.llmAccounts, [accountId(raw.llmHost)]: { host: raw.llmHost, key: raw.llmKey, model: raw.llmModel } })
+    .map(([id, a]) => [id, { host: a.host, model: a.model || '', keySet: !!a.key, keyHint: hint(a.key) }]));
   return {
     ...s,
+    llmAccounts: undefined,
+    // Per provider what is saved, for the provider cards in the apps: the key only as its last characters.
+    accounts, activeAccount: accountId(raw.llmHost),
     llmKey: undefined,
     /* The backups are keys too. The spread above carried them to every screen that asked. */
     llmKeys: undefined,
@@ -228,4 +284,4 @@ function redacted() {
   };
 }
 
-module.exports = { read, write, redacted, DEFAULTS, FILE };
+module.exports = { read, readAuto, write, redacted, keyFor, allKeys, accountId, DEFAULTS, FILE };

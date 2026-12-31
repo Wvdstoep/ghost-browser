@@ -89,7 +89,9 @@ object AssistantJson {
         val o = JSONObject(json); if (o.has("error")) null else {
             val ks = o.optJSONObject("keyState"); val state = ks?.let { k -> val u = k.optInt("usable", -1); if (u >= 0) "$u key(s) usable" else "" } ?: ""
             AiModelInfo(o.optString("llmModel"), o.optString("llmHost"), o.optBoolean("keySet"), o.optString("keyHint"), state,
-                keys2Set = o.optBoolean("keys2Set"), keys2Hint = o.optString("keys2Hint"))
+                keys2Set = o.optBoolean("keys2Set"), keys2Hint = o.optString("keys2Hint"), off = o.optBoolean("llmOff"), background = o.optBoolean("llmBackground"),
+                accounts = o.optJSONObject("accounts")?.let { a -> a.keys().asSequence().associateWith { k -> val x = a.getJSONObject(k)
+                    engineer.myapp.gb.shared.AiAccount(x.optString("host"), x.optString("model"), x.optBoolean("keySet"), if (x.isNull("keyHint")) "" else x.optString("keyHint")) } } ?: emptyMap())
         }
     } catch (e: Exception) { null }
     /** GET /v1/files → what the cluster browser captured (newest first). */

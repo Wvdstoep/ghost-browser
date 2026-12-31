@@ -34,8 +34,8 @@ import androidx.compose.ui.unit.sp
  * back through SettingsHandlers, and leaves out any section the app has nothing for (a null slot
  * is a section that does not exist on this device, never an empty card).
  *
- * The model section is built on the same AiModelUi/AiModelActions the model sheet uses, so the
- * primary key, the backup ring and the model list are one thing everywhere.
+ * The model section is the same carousel of providers the model sheet shows, so the keys and the
+ * model list are one thing everywhere.
  */
 
 /** Facts the page shows. Observable, so the app updates them from wherever it learns them. */
@@ -316,7 +316,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
                 }
             }
             "AI & training" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(2f)) { ModelSection(model, h.aiModel, state.local.value, h) }
+                Column(Modifier.weight(2f)) { ModelSection(model, h.aiModel, state, h) }
                 Column(Modifier.weight(1f)) { TrainingSection(state, h) }
             }
             "Browser" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -345,7 +345,7 @@ private fun SettingsCategory(section: String, state: SettingsState, model: AiMod
                         h.onOpenMcpSetup?.let { open -> SGhost("MCP setup", Modifier.fillMaxWidth(), open) }
                 }
             }
-            "AI & training" -> { ModelSection(model, h.aiModel, state.local.value, h); TrainingSection(state, h) }
+            "AI & training" -> { ModelSection(model, h.aiModel, state, h); TrainingSection(state, h) }
             "Browser" -> { AppearanceSection(state, h); browserExtra?.invoke(); NetworkSection(state, h); DownloadsSection(h) }
             "Profiles & devices" -> { ProfilesSection(state, h); DevicesSection(state, h) }
             "Security" -> { AuditSection(state.security, h); SignInsSection(state.security, h); ScopeSection(state.security, h); ReconTrainingSection(state.security, h); ProtectionsSection() }
@@ -425,78 +425,14 @@ private fun AccountSection(s: SettingsState, h: SettingsHandlers) {
     }
 }
 
-/**
- * THE MODEL THE AGENT RUNS ON — host, primary key, backup key, model. The same AiModelUi and
- * actions the model sheet uses, so this and the sheet can never disagree, and so the desktop
- * finally saves the backup key (its old form never sent it).
- */
+/** The model as cards to swipe through (AiModelCarousel): the same ones here and in the model sheet, so the two never disagree. */
 @Composable
-private fun ModelSection(ui: AiModelUi, act: AiModelActions, local: LocalModelUi?, h: SettingsHandlers) {
-    val cs = MaterialTheme.colorScheme
-    val info = ui.info.value
-    var host by remember(info?.host) { mutableStateOf(info?.host ?: "https://ollama.com") }
-    var key by remember { mutableStateOf("") }
-    var backup by remember { mutableStateOf("") }
-    var model by remember(info?.model) { mutableStateOf(info?.model ?: "") }
-    SettingsCard("AI model", "The cloud model the agent and the collector call; the ring falls to the backup after a usage limit") {
-        Text(
-            (info?.model?.ifBlank { "no model set" } ?: if (ui.loading.value) "loading…" else "no model set") +
-                (if (info?.keySet == true) " · primary ${info.keyHint}" else " · no key") +
-                (if (info?.keys2Set == true) " · backup ${info.keys2Hint.ifBlank { "set" }}" else " · no backup") +
-                (info?.keyState?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-            color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(10.dp))
-        SField("Endpoint", host, { host = it }, mono = true)
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(key, { key = it }, label = { Text(if (info?.keySet == true) "Primary key (set ${info.keyHint} — enter to replace)" else "Primary key") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(backup, { backup = it }, label = { Text(if (info?.keys2Set == true) "Backup key(s) (set ${info.keys2Hint} — enter to replace)" else "Backup key(s) — a DIFFERENT account, comma-separated") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Model", color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            if (ui.busy.value) CircularProgressIndicator(Modifier.size(15.dp), color = Brand, strokeWidth = 2.dp)
-            else TextButton(onClick = { act.onList(host, key) }) { Text("Fetch models", color = Brand, fontSize = 12.sp) }
-        }
-        if (ui.models.value.isNotEmpty()) SPick(ui.models.value, model) { model = it }
-        else SField("Model name", model, { model = it }, mono = true)
-        if (ui.note.value.isNotBlank()) { Spacer(Modifier.height(4.dp)); Text(ui.note.value, color = cs.onSurfaceVariant, fontSize = 11.sp) }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SGhost("Test", Modifier.weight(1f)) { act.onTest(host, key, model) }
-            SPrimary("Save", Modifier.weight(1f)) {
-                act.onSave(host, key, model)
-                if (backup.isNotBlank()) act.onSaveBackups(backup)
-                key = ""; backup = ""
-            }
-        }
-        if (local != null && h.onSetUseLocal != null) {
-            Spacer(Modifier.height(14.dp)); HorizontalDivider(color = cs.outline); Spacer(Modifier.height(10.dp))
-            SToggle("Use the on-device model", "Run the agent on this phone without the cluster", local.useLocal.value) { h.onSetUseLocal.invoke(it) }
-            if (local.freeMemMb.value >= 0) {
-                val free = local.freeMemMb.value; val total = local.totalMemMb.value
-                Text("Device memory: ${free} MB free" + (if (total > 0) " of ${total} MB" else ""), color = if (free < 1500) cs.error else cs.onSurfaceVariant, fontSize = 11.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            if (local.labels.value.isNotEmpty() && h.onSelectLocalModel != null) {
-                SPick(local.labels.value, local.labels.value.getOrElse(local.index.value) { "" }) { picked -> h.onSelectLocalModel.invoke(local.labels.value.indexOf(picked).coerceAtLeast(0)) }
-            }
-            if (local.isCustom.value && h.onSetCustomModelUrl != null) {
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(local.customUrl.value, { local.customUrl.value = it; h.onSetCustomModelUrl.invoke(it.trim()) },
-                    label = { Text("Model .task URL (https://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(local.status.value, color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                if (h.onDownloadLocalModel != null) SPrimary(if (local.status.value.contains("✓")) "Re-download" else "Download", onClick = h.onDownloadLocalModel)
-            }
-            SNote("Gemma 4 finishes jobs such as finding businesses with their phone numbers; it needs about 2.5 GB of space and a minute or more per job. The small models (0.5 to 1.5B) are quicker but often loop on jobs with several steps. A security scan needs no model at all: run the whole-recon scan.")
-            if (local.progress.value in 0..100) {
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(progress = { local.progress.value / 100f }, modifier = Modifier.fillMaxWidth(), color = Brand)
-            }
-        }
+private fun ModelSection(ui: AiModelUi, act: AiModelActions, s: SettingsState, h: SettingsHandlers) {
+    val phone = if (h.onSetUseLocal == null) null else remember(h) {
+        LocalModelActions(h.onSetUseLocal, { i -> h.onSelectLocalModel?.invoke(i) }, { h.onDownloadLocalModel?.invoke() }, { u -> h.onSetCustomModelUrl?.invoke(u) })
+    }
+    SettingsCard("AI model", "Who answers in the chat. Swipe to choose, add your own key and pick a model") {
+        AiModelCarousel(ui, act, s.connected.value, s.local.value, phone)
     }
 }
 
