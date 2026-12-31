@@ -573,8 +573,7 @@ class WebRepo(private val scope: CoroutineScope, val st: WebState) {
     private suspend fun reloadModel() {
         st.aiModel.loading.value = true
         val info = parseModelInfo(jparse(api("GET", "/v1/agent/settings")))
-        st.aiModel.loading.value = false
-        if (info != null) { st.aiModel.info.value = info; st.assistant.model.value = info.model }
+        st.aiModel.loaded(info); if (info != null) st.assistant.model.value = info.model
     }
     fun aiModelActions() = AiModelActions(
         onLoad = { scope.launch { reloadModel() } },

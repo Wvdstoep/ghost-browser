@@ -119,8 +119,7 @@ object AssistantD {
     private fun loadModel(st: DesktopState) {
         st.aiModel.loading.value = true
         val info = AssistantJson.model(Cluster.authed("GET", "/v1/agent/settings", null))
-        st.aiModel.loading.value = false
-        if (info != null) { st.aiModel.info.value = info; st.assistant.model.value = info.model } else st.aiModel.note.value = "could not read the model from your Ghost Browser"
+        st.aiModel.loaded(info); if (info != null) st.assistant.model.value = info.model
     }
     private fun body(host: String, key: String, model: String? = null): String {
         val b = JSONObject(); if (host.isNotBlank()) b.put("llmHost", host.trim().removeSuffix("/").removeSuffix("/v1")); if (key.isNotBlank()) b.put("llmKey", key.trim()); if (model != null && model.isNotBlank()) b.put("llmModel", model.trim()); return b.toString()

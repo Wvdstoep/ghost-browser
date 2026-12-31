@@ -25,6 +25,13 @@ import androidx.compose.ui.unit.sp
  * saves (PUT /v1/agent/settings). No model call ever leaves the phone or the desktop.
  */
 class AiModelUi {
+    /** One answer of the settings read: a failure is shown, and the next good read takes the message away again. */
+    fun loaded(i: AiModelInfo?) {
+        loading.value = false
+        if (i != null) { info.value = i; if (note.value == UNREAD) note.value = "" } else note.value = UNREAD
+    }
+    companion object { const val UNREAD = "could not read the model from your Ghost Browser" }
+
     val info = mutableStateOf<AiModelInfo?>(null)       // what the cluster has now
     val models = mutableStateOf<List<String>>(emptyList())
     val busy = mutableStateOf(false)
@@ -46,7 +53,8 @@ class AiModelActions(
 )
 
 @Composable
-fun AiModelSheet(ui: AiModelUi, act: AiModelActions, connected: Boolean, onConnect: () -> Unit, onClose: () -> Unit) {
+fun AiModelSheet(ui: AiModelUi, act: AiModelActions, connected: Boolean, onConnect: () -> Unit, onClose: () -> Unit,
+    local: LocalModelUi? = null, phone: LocalModelActions? = null) {
     val cs = MaterialTheme.colorScheme
     LaunchedEffect(connected) { if (connected) act.onLoad() }
     Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { onClose() }, contentAlignment = Alignment.BottomCenter) {
@@ -58,7 +66,7 @@ fun AiModelSheet(ui: AiModelUi, act: AiModelActions, connected: Boolean, onConne
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("AI model", style = MaterialTheme.typography.titleLarge)
-                        Text("The brain your agent runs on, inside your Ghost Browser.", color = cs.onSurfaceVariant, fontSize = 12.sp)
+                        Text("Who answers in the chat. Swipe to choose.", color = cs.onSurfaceVariant, fontSize = 12.sp)
                     }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = cs.onSurfaceVariant) }
                 }
@@ -67,9 +75,10 @@ fun AiModelSheet(ui: AiModelUi, act: AiModelActions, connected: Boolean, onConne
                     Text("Connect this device to your Ghost Browser first — the model is set there, once, for every device.", color = cs.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
                     Spacer(Modifier.height(12.dp))
                     Button(onClick = onConnect, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn)) { Text("Connect") }
-                    Spacer(Modifier.height(8.dp)); return@Column
+                    Spacer(Modifier.height(8.dp))
+                    if (phone == null) return@Column   // the phone's own model works without a connection
                 }
-                AiModelCarousel(ui, act, connected)
+                AiModelCarousel(ui, act, connected, local, phone)
                 Spacer(Modifier.height(8.dp))
             }
         }

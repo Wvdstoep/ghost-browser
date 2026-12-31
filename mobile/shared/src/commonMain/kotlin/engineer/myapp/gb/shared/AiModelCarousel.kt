@@ -65,7 +65,7 @@ fun AiModelCarousel(ui: AiModelUi, act: AiModelActions, connected: Boolean, loca
 
     Column(Modifier.fillMaxWidth()) {
         val now = when (active) {
-            "" -> if (info == null && connected) "Loading…" else "No model is on. Swipe to a card and save it."
+            "" -> if (info == null && ui.note.value == AiModelUi.UNREAD) "Could not reach your Ghost Browser. Close and open this again." else if (info == null && connected) "Loading…" else "No model is on. Swipe to a card and save it."
             AiProviders.PHONE -> "Now: on this phone · ${local!!.labels.value.getOrElse(local.index.value) { "" }.substringBefore(" —")}"
             else -> "Now: ${AiProviders.forHost(info!!.host).name} · ${info.model}"
         }

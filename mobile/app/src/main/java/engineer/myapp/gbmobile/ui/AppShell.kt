@@ -459,7 +459,8 @@ fun AppShell(shell: ShellUi, act: ShellActions, webHolder: FrameLayout, settings
             dismissButton = { TextButton(onClick = { shell.clearHistoryConfirm.value = false }) { Text("Cancel") } },
         )
         if (shell.urlFocused.value) Omnibox(shell, act)
-        if (shell.aiSettingsOpen.value) engineer.myapp.gb.shared.AiModelSheet(shell.aiModel, act.aiModel, connected = shell.assistant.connected.value, onConnect = { act.onCloseAiSettings(); act.assistant.onConnect() }, onClose = act.onCloseAiSettings)
+        if (shell.aiSettingsOpen.value) engineer.myapp.gb.shared.AiModelSheet(shell.aiModel, act.aiModel, connected = shell.assistant.connected.value, onConnect = { act.onCloseAiSettings(); act.assistant.onConnect() }, onClose = act.onCloseAiSettings,
+            local = phoneModel(settingsUi), phone = remember(settingsAct) { engineer.myapp.gb.shared.LocalModelActions(settingsAct.onSetUseLocal, settingsAct.onSelectModelIndex, settingsAct.onDownloadModel, settingsAct.onSetCustomModelUrl) })
         if (shell.reconUi.isOpen.value) engineer.myapp.gb.shared.ReconSheet(shell.reconUi, engineer.myapp.gb.shared.ReconActions(onScan = { target, comp -> act.onRunReconScan(target, comp) }, onRunSessionProbe = { target -> act.onRunReconScan(target, true) }, onClose = { shell.reconUi.isOpen.value = false }, onCopySnippet = { act.onCopyReconSnippet(it) }))
         RangeScanDialog(act.rangeScanner, act.onOpenRangeResults, act.clusterForResearch,
             act.onResearchRangeEvidence, act.onOpenRangeApp)
@@ -786,109 +787,15 @@ private fun TabCard(t: TabInfo, onOpen: () -> Unit, onClose: () -> Unit) {
 
 /* ── AI settings (small modal inside the Agent view) ─────────────────────────────────────────── */
 
-@Composable
-private fun AiSettingsDialog(ui: SettingsUi, act: SettingsActions, onClose: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { onClose() }, contentAlignment = Alignment.Center) {
-        Surface(color = cs.surface, contentColor = cs.onSurface, shape = RoundedCornerShape(20.dp), tonalElevation = 6.dp,
-            modifier = Modifier.padding(20.dp).fillMaxWidth().clickable(enabled = false) {}) {
-            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("AI model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = cs.onSurfaceVariant) }
-                }
-                Text("The brain the agent uses on this phone.", color = cs.onSurfaceVariant, fontSize = 12.sp)
-                Spacer(Modifier.height(14.dp))
-                // Cloud vs on-device — explicit, so it's obvious what the agent will use.
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, cs.outline, RoundedCornerShape(12.dp))) {
-                    listOf("Cloud model", "On-device").forEachIndexed { i, lbl ->
-                        val on = (if (ui.useLocal.value) 1 else 0) == i
-                        Box(Modifier.weight(1f).background(if (on) Brand else Color.Transparent).clickable { act.onSetUseLocal(i == 1) }.padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
-                            Text(lbl, color = if (on) BrandOn else cs.onSurface, fontSize = 13.sp)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(if (ui.useLocal.value) "Runs on this phone. Gemma 4 finishes jobs; the smaller models are only good for simple steps." else "Uses your cluster's LLM — no key needed on this phone (recommended). Advanced: set a self-hosted endpoint + key below to override.", color = cs.onSurfaceVariant, fontSize = 11.sp)
-                Spacer(Modifier.height(14.dp))
-                if (ui.useLocal.value) {
-                    AiDropdown(ui.modelLabels.value, ui.modelIndex.value) { act.onSelectModelIndex(it) }
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(ui.modelStatus.value, color = if (ui.modelStatus.value.contains("✓")) Brand else cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Button(onClick = act.onDownloadModel, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn)) { Text(if (ui.modelStatus.value.contains("✓")) "Re-download" else "Download") }
-                    }
-                    if (ui.modelProgress.value in 0..100) { Spacer(Modifier.height(8.dp)); LinearProgressIndicator(progress = { ui.modelProgress.value / 100f }, modifier = Modifier.fillMaxWidth(), color = Brand) }
-                } else {
-                    if (ui.endpoint.value.isBlank()) ui.endpoint.value = "https://ollama.com/v1"
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { ui.endpoint.value = "https://ollama.com/v1"; act.onFetchModels(ui.endpoint.value, ui.apiKey.value) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn)) { Text("Use Ollama Cloud") }
-                        OutlinedButton(onClick = { act.onPullClusterConfig() }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) { Text("Self-hosted") }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(ui.endpoint.value, { ui.endpoint.value = it }, label = { Text("Endpoint") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(ui.apiKey.value, { ui.apiKey.value = it }, label = { Text("API key") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Model", color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (ui.ollamaBusy.value) CircularProgressIndicator(Modifier.size(15.dp), color = Brand, strokeWidth = 2.dp)
-                        else TextButton(onClick = { act.onFetchModels(ui.endpoint.value, ui.apiKey.value) }) { Text("Fetch models") }
-                    }
-                    if (ui.ollamaModels.value.isNotEmpty())
-                        AiDropdown(ui.ollamaModels.value, ui.ollamaModels.value.indexOf(ui.ollamaModel.value).coerceAtLeast(0)) { i -> ui.ollamaModel.value = ui.ollamaModels.value.getOrElse(i) { ui.ollamaModel.value } }
-                    else OutlinedTextField(ui.ollamaModel.value, { ui.ollamaModel.value = it }, label = { Text("Model name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (ui.ollamaNote.value.isNotBlank()) { Spacer(Modifier.height(4.dp)); Text(ui.ollamaNote.value, color = cs.onSurfaceVariant, fontSize = 11.sp) }
-                }
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = { act.onSaveOllama(ui.endpoint.value, ui.apiKey.value, ui.ollamaModel.value, ui.hfToken); onClose() }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = BrandOn)) { Text("Save") }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AiDropdown(options: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val label = options.getOrElse(selectedIndex) { options.firstOrNull() ?: "" }
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-        OutlinedTextField(value = label, onValueChange = {}, readOnly = true,
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.fillMaxWidth().menuAnchor())
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEachIndexed { i, opt -> DropdownMenuItem(text = { Text(opt) }, onClick = { expanded = false; onSelect(i) }) }
-        }
-    }
-}
-
 /* ── insets helpers (safe if window insets APIs vary) ─────────────────────────────────────────── */
 @Composable private fun Modifier.statusBarsPaddingSafe(): Modifier = this.then(Modifier.windowInsetsPadding(WindowInsets.statusBars))
 @Composable private fun Modifier.navigationBarsPaddingSafe(): Modifier = this.then(Modifier.windowInsetsPadding(WindowInsets.ime))
 
-/**
- * THE ONE SETTINGS PAGE, fed from the phone's own state. The phone keeps its SettingsUi (the
- * activity, the on-device model, the connection) and the shared page reads it through a
- * SettingsState it fills on every pass; the handlers are the phone's own actions, and the model
- * section is the same AiModelUi/AiModelActions the model sheet uses - one key ring everywhere.
- */
+/** The phone's own model for the AI model cards: the settings page and the model sheet both read it here. */
 @androidx.compose.runtime.Composable
-private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, act: ShellActions, onClose: () -> Unit) {
-    val st = androidx.compose.runtime.remember { engineer.myapp.gb.shared.SettingsState() }
+private fun phoneModel(ui: SettingsUi): engineer.myapp.gb.shared.LocalModelUi {
     val local = androidx.compose.runtime.remember { engineer.myapp.gb.shared.LocalModelUi() }
-    st.clusterUrl.value = ui.clusterUrl
-    st.clusterStatus.value = ui.clusterStatus.value
-    st.connected.value = ui.connected.value
-    st.deviceKind.value = "phone"
-    st.trainingLine.value = sa.trainingLine()
-    st.networkLine.value = "This phone operates on its own real mobile IP — the strongest fingerprint for Cloudflare-gated sites. The cluster's Ghost Browser keeps its own in-image exit node."
-    st.themeDark.value = ui.themeMode.value != 1
-    st.activity.value = ui.log.value
     val context = androidx.compose.ui.platform.LocalContext.current
-    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
-    st.appLabel.value = "Ghost Browser Mobile $version"
     local.useLocal.value = ui.useLocal.value
     local.labels.value = ui.modelLabels.value
     local.index.value = ui.modelIndex.value
@@ -903,6 +810,30 @@ private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, a
         local.freeMemMb.value = (mi.availMem / (1024L * 1024L)).toInt()
         local.totalMemMb.value = (mi.totalMem / (1024L * 1024L)).toInt()
     }
+    return local
+}
+
+/**
+ * THE ONE SETTINGS PAGE, fed from the phone's own state. The phone keeps its SettingsUi (the
+ * activity, the on-device model, the connection) and the shared page reads it through a
+ * SettingsState it fills on every pass; the handlers are the phone's own actions, and the model
+ * section is the same AiModelUi/AiModelActions the model sheet uses - one key ring everywhere.
+ */
+@androidx.compose.runtime.Composable
+private fun PhoneSettings(ui: SettingsUi, sa: SettingsActions, shell: ShellUi, act: ShellActions, onClose: () -> Unit) {
+    val st = androidx.compose.runtime.remember { engineer.myapp.gb.shared.SettingsState() }
+    val local = phoneModel(ui)
+    st.clusterUrl.value = ui.clusterUrl
+    st.clusterStatus.value = ui.clusterStatus.value
+    st.connected.value = ui.connected.value
+    st.deviceKind.value = "phone"
+    st.trainingLine.value = sa.trainingLine()
+    st.networkLine.value = "This phone operates on its own real mobile IP — the strongest fingerprint for Cloudflare-gated sites. The cluster's Ghost Browser keeps its own in-image exit node."
+    st.themeDark.value = ui.themeMode.value != 1
+    st.activity.value = ui.log.value
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+    st.appLabel.value = "Ghost Browser Mobile $version"
     st.local.value = local
     st.needOverlay.value = ui.needOverlay.value
     st.needBattery.value = ui.needBattery.value

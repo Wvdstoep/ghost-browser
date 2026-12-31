@@ -74,7 +74,7 @@ describe('build-vm.sh', () => {
   });
   it('reuses a live VM, deletes it on down, and sweeps any build VM older than its limit', () => {
     expect(vm).toMatch(/if alive; then\n[\s\S]{0,500}echo "ssh:\/\/build-vm"; return 0\n\s+fi/);
-    expect(vm).toMatch(/hc DELETE "\/servers\/\$id"/);
+    expect(vm).toMatch(/hc DELETE "\/servers\/\$1"/);
     expect(vm).toMatch(/label_selector=purpose%3Dbuild/);
     expect(vm).toMatch(/MAX_AGE_MIN=\$\{BUILD_VM_MAX_AGE_MIN:-120\}/);
   });
@@ -133,5 +133,29 @@ describe('build-vm.sh', () => {
   it('the server watchdog sweeps every 15 minutes and reports a VM left running', () => {
     expect(watch).toMatch(/build-vm\.sh sweep/);
     expect(watch).toMatch(/report build-vm warn "A rented build VM is still running"/);
+    expect(watch).toMatch(/build-vm\.sh leftover 180/);
+  });
+  /* 2026-12-31: four pipelines in a row reused one VM; at 3 hours the owner's phone said it could not be deleted, while
+     it was in use and kept warm. */
+  it('a VM in use or kept warm is no leftover, however old; one nothing uses, or a stuck one, is', () => {
+    const part = (n) => vm.slice(vm.indexOf(`\n${n}() {`), vm.indexOf('\n}\n', vm.indexOf(`\n${n}() {`)) + 3);
+    const run = (current, busy) => execFileSync('bash', ['-c', `STATE=$(mktemp -d); MAX_AGE_MIN=120; P=python3; $P -c '' 2>/dev/null || P=python; py() { $P -c "$@"; }
+${part('busy_stuck')}${part('leftover')}
+status() { echo '[{"id":7,"name":"build-a","minutes":185},{"id":8,"name":"build-b","minutes":20}]'; }
+${current ? `echo "${current} 1.2.3.4 build-a 1" > $STATE/current` : ''}
+${busy ? `echo "3140 $(( $(date +%s) - ${busy} * 60 ))" > $STATE/busy` : ''}
+leftover 180`], { encoding: 'utf8' }).trim();
+    expect(run(7, 0)).toBe('');                          // kept warm
+    expect(run(7, 10)).toBe('');                         // a pipeline builds on it
+    expect(run('', 0)).toBe('build-a (185 min)');        // nothing uses it
+    expect(run(7, 130)).toBe('build-a (185 min)');       // its pipeline died
+  });
+  it('a VM that is already gone (404) counts as deleted, and a failed delete is tried three times', () => {
+    const fn = vm.slice(vm.indexOf('remove_vm() {'), vm.indexOf('\n}\n', vm.indexOf('remove_vm() {')) + 3);
+    const run = (code) => execFileSync('bash', ['-c', `STATE=$(mktemp -d); sleep() { :; }; hc() { echo x >> $STATE/n; echo ${code} > $STATE/hc.code; [ ${code} = 200 ]; }
+${fn}
+remove_vm 7 && r=gone || r=failed; echo "$r $(wc -l < $STATE/n | tr -d ' ')"`], { encoding: 'utf8' }).trim();
+    expect(run(200)).toBe('gone 1'); expect(run(404)).toBe('gone 1'); expect(run(500)).toBe('failed 3');
+    expect(vm.match(/if remove_vm "\$id"/g)).toHaveLength(2);
   });
 });

@@ -3356,7 +3356,7 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
     private fun aiModelLoad() {
         runOnUiThread { AIM.loading.value = true }
         val info = AssistantJson.model(apiAwait("GET", "/v1/agent/settings", null))
-        runOnUiThread { AIM.loading.value = false; if (info != null) { AIM.info.value = info; ASSIST.model.value = info.model } else AIM.note.value = "could not read the model from your Ghost Browser" }
+        runOnUiThread { AIM.loaded(info); if (info != null) ASSIST.model.value = info.model }
     }
     private fun aiModelBody(host: String, key: String, model: String? = null): String {
         val b = JSONObject(); if (host.isNotBlank()) b.put("llmHost", host.trim().removeSuffix("/").removeSuffix("/v1")); if (key.isNotBlank()) b.put("llmKey", key.trim()); if (model != null && model.isNotBlank()) b.put("llmModel", model.trim()); return b.toString()
