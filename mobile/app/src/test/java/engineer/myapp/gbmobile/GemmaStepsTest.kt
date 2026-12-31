@@ -110,4 +110,54 @@ class GemmaStepsTest {
         val say = GemmaSteps.tooSmall(2482, 3921)!!
         assertTrue(say, say.contains("3.9 GB") && say.contains("4.9 GB") && !say.contains("cluster"))
     }
+
+    /* The first real job on the owner's phone (2026-12-31): it searched the web for hairdressers and never looked at websites. */
+    private val leadJob = "find leads on google maps business that needs a website in Bartoszyce poland"
+
+    @Test fun aLeadJobStartsWithTheBusinessList() {
+        assertTrue(GemmaSteps.wantsNoSite(leadJob))
+        assertTrue(GemmaSteps.task(leadJob).contains("Start with find_businesses") && GemmaSteps.task(leadJob).contains("six different kinds"))
+        for (g in listOf("Zoek bedrijven zonder website in Hilversum", "Znajdź firmy bez strony internetowej w Olsztynie", "plumbers in Leeds that don't have a website", "garages without their own website")) assertTrue(g, GemmaSteps.wantsNoSite(g))
+        for (g in listOf("Find 3 restaurants in Olsztyn and list their phone numbers", "Which website sells bread?", "What does the open page sell?")) { assertFalse(g, GemmaSteps.wantsNoSite(g)); assertEquals(g, GemmaSteps.task(g)) }
+        assertTrue(GemmaSteps.task("Find 5 businesses in Ede").endsWith("Start with find_businesses."))
+        assertEquals("What do leads mean on this page?", GemmaSteps.task("What do leads mean on this page?"))
+    }
+
+    @Test fun aPageOnSomebodyElsesSiteIsNoWebsite() {
+        for (u in listOf("", "https://www.facebook.com/x", "https://pl-pl.facebook.com/x", "https://booksy.com/pl-pl/1", "https://warsztat.pkt.pl/a", "https://salon.business.site/")) assertFalse(u, GemmaSteps.ownSite(u))
+        for (u in listOf("https://bosch-anusewicz.pl/", "http://www.hydraulik-olsztyn.pl?x=1", "https://mybooking.eu", "https://notfacebook.pl")) assertTrue(u, GemmaSteps.ownSite(u))
+    }
+
+    private val garages = listOf(
+        GemmaSteps.Place("Auto Serwis Ławrynowicz", "Auto repair shop", "Kętrzyńska 43", "+48897620000", "", "4.5", 87),
+        GemmaSteps.Place("Bosch Car Service Anusewicz", "Auto repair shop", "Strefowa 1", "+48897621111", "https://www.anusewicz.pl/", "4.7", 91),
+        GemmaSteps.Place("Max-Mir", "Mechanic", "Struga 15B", "", "https://facebook.com/maxmir"))
+
+    @Test fun theListSaysWhoHasNoWebsiteAndWhoseNumberIsWhose() {
+        val t = GemmaSteps.placesText(listOf("mechanik"), "Bartoszyce", garages, true)
+        assertTrue(t, t.startsWith("Google's business list for mechanik in Bartoszyce: 3 businesses, 2 without a website of their own."))
+        assertTrue(t, t.contains("1. Auto Serwis Ławrynowicz | Auto repair shop | Kętrzyńska 43 | phone +48897620000 | no website | 4.5 stars (87)"))
+        assertTrue(t, t.contains("2. Max-Mir | Mechanic | Struga 15B | no phone number on Google | no website of its own, only a page on facebook.com"))
+        assertFalse(t, t.contains("Anusewicz"))
+        assertTrue(GemmaSteps.placesText(listOf("mechanik"), "Bartoszyce", garages, false).contains("website anusewicz.pl"))
+        assertTrue(GemmaSteps.placesText(listOf("x"), "Y", emptyList(), true).contains("Try another kind"))
+        // the check on neighbours' numbers reads this list too
+        assertEquals(1, GemmaSteps.misplaced("Max-Mir: +48897620000", listOf(t)).size)
+    }
+
+    @Test fun theAnswerToALeadJobIsTheListItself() {
+        val a = GemmaSteps.leads(garages)
+        assertTrue(a, a.startsWith("2 businesses without a website of their own, out of 3 on Google Maps:") && a.contains("1. Auto Serwis Ławrynowicz") && !a.contains("Anusewicz"))
+        assertTrue(GemmaSteps.moreKinds(leadJob, 2, 1)!!.contains("other kinds"))
+        assertNull(GemmaSteps.moreKinds(leadJob, 9, 1)); assertNull(GemmaSteps.moreKinds(leadJob, 0, 6)); assertNull(GemmaSteps.moreKinds("Find a baker in Ede", 0, 0))
+    }
+
+    @Test fun severalKindsInOneCallAndTheAddressOfTheList() {
+        assertEquals(listOf("mechanik", "hydraulik"), GemmaSteps.kinds(" mechanik, hydraulik ,Mechanik,"))
+        assertEquals(6, GemmaSteps.kinds("a,b,c,d,e,f,g").size)
+        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
+        assertEquals("https://www.google.com/search?q=mechanik+Bartoszyce&udm=1&hl=en&gl=pl&start=10", GemmaSteps.placesUrl("mechanik", "Bartoszyce", "PL", 10, enc))
+        assertEquals("https://www.google.com/search?q=kapper+Ede&udm=1&hl=en", GemmaSteps.placesUrl("kapper", "Ede", "Netherlands", 0, enc))
+        assertEquals("Looking on Google Maps: mechanik in Ede", GemmaSteps.label("find_businesses", "{\"what\":\"mechanik\",\"town\":\"Ede\"}"))
+    }
 }

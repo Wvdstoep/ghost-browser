@@ -25,6 +25,7 @@ object GemmaSteps {
         val site = arg("url").substringAfter("://").substringBefore("/").removePrefix("www.")
         return when (name) {
             "google" -> "Searching Google: ${arg("query")}"
+            "find_businesses" -> "Looking on Google Maps: ${arg("what")} in ${arg("town")}"
             "read_page" -> if (site.isBlank()) "Reading the page" else "Reading $site"
             "look" -> "Looking at the page"
             "click" -> "Clicking"
@@ -37,8 +38,8 @@ object GemmaSteps {
 
     val SYSTEM = """You are Ghost Browser, an agent on the owner's phone. You do the owner's job on the web with your tools.
 How to work:
-1. Search with google. Use the words people in that country use (in Poland: fryzjer, piekarnia, hydraulik, mechanik, dentysta, restauracja) plus the town.
-2. Open the most useful result with read_page. A directory page that lists many businesses is better than one business.
+1. A job about businesses, shops, companies or leads in a town: use find_businesses. It reads the list of Google Maps with phone numbers and says who has no website. Use the words of that country (in Poland: mechanik samochodowy, hydraulik, fryzjer, piekarnia, dentysta, restauracja). When the job names no kind of business, give six different kinds, separated by commas.
+2. Any other job: search with google, then open the most useful result with read_page.
 3. As soon as a page holds what the owner asked for, call finish. A page that does not hold it: read the next result. Never do the same step twice.
 A job about the page that is open now starts with read_page without a url. Use look, click and type only when a page must be operated.
 Rules for finish: write only names, addresses and phone numbers that stand literally on a page you read, each phone number with the business it stands under. If something is not on the page, say that it is not there. Never guess. A page with a list comes as one line per business: everything on a line belongs to that business only. Write the answer in the language the job is written in, not in the language of the page."""
@@ -50,6 +51,9 @@ Rules for finish: write only names, addresses and phone numbers that stand liter
     }
 
     val TOOLS = listOf(
+        Tool("find_businesses", "The list of businesses in a town from Google Maps: name, address, phone number, website or no website", listOf(
+            Triple("what", "The kind of business in the language of the country, or several kinds separated by commas", true), Triple("town", "The town", true),
+            Triple("country", "The country as two letters, such as PL, NL or DE", false), Triple("only_without_website", "true = only businesses without a website of their own", false)), mapOf("only_without_website" to "boolean")),
         Tool("google", "Search Google and get the results as a list", listOf(Triple("query", "The words to search", true))),
         Tool("read_page", "Open a web page from the results and read its text", listOf(Triple("url", "The address of the page. Leave it out to read the page that is open now", false))),
         Tool("look", "List the buttons, links and fields of the open page, each with a number", emptyList()),
@@ -58,6 +62,58 @@ Rules for finish: write only names, addresses and phone numbers that stand liter
         Tool("scroll", "Scroll down so the page loads more", emptyList()),
         Tool("finish", "The job is done, or cannot go further. Give the full answer for the owner", listOf(Triple("answer", "The answer, with everything that was found", true))),
     )
+
+    /** One business of Google's list, as gb.js places() reads it. */
+    data class Place(val name: String, val category: String, val address: String, val phone: String, val website: String, val rating: String = "", val ratings: Int = 0)
+
+    /** A page on somebody else's site is not a website of their own: Google shows a Facebook page or a booking site under "Website" too. */
+    private val NOT_OWN = Regex("(^|\\.)(facebook|fb|instagram|tiktok|linkedin|youtube|booksy|treatwell|salonized|panoramafirm|oferteo|fixly|allegro|olx|aleo|yelp|tripadvisor|booking|pyszne|thuisbezorgd|ubereats|wolt|glovoapp|google|whatsapp|wa|linktr|znanylekarz)\\.[a-z.]+$|(^|\\.)(pkt\\.pl|business\\.site)$")
+    fun hostOf(url: String): String = url.substringAfter("://").substringBefore("/").substringBefore("?").substringBefore(":").lowercase().removePrefix("www.")
+    fun ownSite(url: String): Boolean = url.isNotBlank() && !NOT_OWN.containsMatchIn(hostOf(url))
+
+    /** Does the owner look for businesses that have no website? Read from the job itself, so it does not depend on the model. */
+    fun wantsNoSite(goal: String): Boolean = Regex(
+        "(needs?|need|without|no|missing|lacks?|lacking|(don.?t|doesn.?t|not) have|haven.?t|hasn.?t)\\s+(got\\s+)?((a|an|any|their|own|new|good|yet)\\s+)*(web ?sites?|web ?pages?)\\b|" +
+        "(zonder|geen)\\s+(eigen\\s+)?(web)?sites?\\b|website\\s+nodig|" +
+        "(bez|brak\\w*|potrzebuj\\w*|nie\\s+maj?ą?)\\s+(własnej\\s+|swojej\\s+)?(stron\\w*|witryn\\w*|www)", RegexOption.IGNORE_CASE).containsMatchIn(goal)
+
+    /** A job for Google's business list. */
+    fun aboutBusinesses(goal: String): Boolean = !Regex("https?://|(this|open|current) page|deze pagina|t(a|ej) stron", RegexOption.IGNORE_CASE).containsMatchIn(goal) && (wantsNoSite(goal) ||
+        Regex("\\b(google )?maps\\b|\\bleads?\\b|\\bprospects?\\b|\\bbusinesses\\b|\\bbedrijven\\b|\\bfirmy?\\b", RegexOption.IGNORE_CASE).containsMatchIn(goal))
+
+    /** The job as the model gets it. The first real job on the owner's phone said "google maps" and it searched the web for hairdressers. */
+    fun task(goal: String): String = if (!aboutBusinesses(goal)) goal else goal + "\n\nStart with find_businesses." +
+        (if (wantsNoSite(goal)) " Only businesses without a website count. If the job names no kind of business, give six different kinds." else "")
+
+    /** The kinds of business in one call: at most six, no double ones. */
+    fun kinds(what: String): List<String> = what.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.take(6)
+
+    /** The Places tab of Google Search: ten a page, where Google Maps itself stops at six. Read in English, in the market of the town. */
+    fun placesUrl(what: String, town: String, country: String, start: Int, enc: (String) -> String): String =
+        "https://www.google.com/search?q=" + enc("$what $town") + "&udm=1&hl=en" + (if (Regex("^[A-Za-z]{2}$").matches(country.trim())) "&gl=" + country.trim().lowercase() else "") + (if (start > 0) "&start=$start" else "")
+
+    fun line(p: Place): String = listOf(p.name, p.category, p.address, if (p.phone.isBlank()) "no phone number on Google" else "phone ${p.phone}",
+        when { p.website.isBlank() -> "no website"; ownSite(p.website) -> "website ${hostOf(p.website)}"; else -> "no website of its own, only a page on ${hostOf(p.website)}" },
+        if (p.rating.isBlank()) "" else "${p.rating} stars" + (if (p.ratings > 0) " (${p.ratings})" else "")).filter { it.isNotBlank() }.joinToString(" | ") { it.replace(" | ", " ") }
+
+    /** What find_businesses hands the model: a list with one business a line, like read_page. */
+    fun placesText(kinds: List<String>, town: String, all: List<Place>, noSiteOnly: Boolean): String {
+        val without = all.count { !ownSite(it.website) }; val show = if (noSiteOnly) all.filter { !ownSite(it.website) } else all
+        val head = "Google's business list for ${kinds.joinToString(", ")} in $town: ${all.size} businesses, $without without a website of their own."
+        return if (show.isEmpty()) "$head\n\n" + (if (all.isEmpty()) "Nothing found. Try another kind of business, or the name of the town as Google writes it." else "Every one of them has a website. Try other kinds of business.")
+            else head + "\n\n" + show.take(30).mapIndexed { i, p -> "${i + 1}. ${line(p)}" }.joinToString("\n").take(7000)
+    }
+
+    /** A job for businesses without a website is answered from the list itself: a small model that copies thirty lines drops or mixes some. */
+    fun leads(all: Collection<Place>): String {
+        val rows = all.filter { !ownSite(it.website) }.sortedBy { it.phone.isBlank() }
+        return "${rows.size} businesses without a website of their own, out of ${all.size} on Google Maps:\n\n" + rows.take(60).mapIndexed { i, p -> "${i + 1}. ${line(p)}" }.joinToString("\n") +
+            (if (rows.size > 60) "\n\nand ${rows.size - 60} more" else "") + "\n\n\"No website\" means that Google shows none. Search the name once before you call."
+    }
+
+    /** Fewer than this after one or two kinds of business: look at more kinds first. */
+    fun moreKinds(goal: String, without: Int, kindsTried: Int): String? = if (!wantsNoSite(goal) || without >= 5 || kindsTried >= 6) null else
+        "Not finished: $without businesses without a website so far. Call find_businesses again for other kinds of business in the same town that are not searched yet, several separated by commas."
 
     const val AGAIN = "You did this step before; the result is the same. Do another step, or call finish with what you have read."
 

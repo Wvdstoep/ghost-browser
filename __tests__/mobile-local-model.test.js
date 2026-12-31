@@ -278,7 +278,7 @@ describe('Gemma 4 on the phone (2026-12-31)', () => {
     expect(main).toMatch(/fun reply\(answer: String\) = GemmaSteps\.checked\(answer, read\)\.also \{ logStep\("answer", it\) \}/);
     expect(main).toMatch(/logStep\("calls \$name", a\.toString\(\)\)/);   // the hub keeps the phone's log: every step can be read back
     // A finish without the numbers the owner asked for goes back to the model, twice at most; the best answer is kept.
-    expect(main).toMatch(/if \(more == null \|\| sentBack >= 2\) return reply\(best\)/);
+    expect(main).toMatch(/if \(more == null \|\| sentBack >= 2\) return if \(anyLead\(\)\) leads\(\) else reply\(best\)/);
     expect(main).toMatch(/window\.__gb\.entries\(\)/);
   });
   it('the chat can be used without a Ghost Browser connection when the model is on the phone (Send stayed grey)', () => {

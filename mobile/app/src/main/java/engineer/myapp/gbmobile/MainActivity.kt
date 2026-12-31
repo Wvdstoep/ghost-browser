@@ -2161,35 +2161,38 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         if (localStop) return stopped()
         var best = ""; var sentBack = 0
         // Every step in the phone's log, which the hub keeps: a wrong answer can be read back there, call by call.
-        fun logStep(what: String, text: String) = vm.log("· model $what: " + text.replace(Regex("\\s+"), " ").trim().take(600))
+        fun logStep(what: String, text: String) = vm.log("· model $what: " + text.replace(Regex("\\s+"), " ").trim().take(1500))
         fun reply(answer: String) = GemmaSteps.checked(answer, read).also { logStep("answer", it) }
         logStep("job", goal)
+        placesFound.clear(); placeKinds.clear(); noSiteJob = GemmaSteps.wantsNoSite(goal); val task = GemmaSteps.task(goal)
+        fun leads() = GemmaSteps.leads(placesFound.values).also { logStep("answer", it) }
+        val anyLead = { noSiteJob && placesFound.values.any { !GemmaSteps.ownSite(it.website) } }
         var chat = engine.chat(GemmaSteps.SYSTEM, tools, GemmaSteps.ANSWER); gemmaChat = chat
         try {
-            crumb("reading the job"); var said = chat.say(goal); brain.worked()
+            crumb("reading the job"); var said = chat.say(task); brain.worked()
             repeat(GemmaSteps.MAX_TURNS) {
                 if (localStop) return stopped()
                 val raw = if (said.names.isEmpty()) GemmaSteps.rawCall(said.text) else null
-                if (said.names.isEmpty() && raw == null) return reply(if (best.isNotBlank() && GemmaSteps.numbers(best) >= GemmaSteps.numbers(said.text)) best else said.text.ifBlank { "(no answer from the on-device model)" })
+                if (said.names.isEmpty() && raw == null) return if (anyLead()) leads() else reply(if (best.isNotBlank() && GemmaSteps.numbers(best) >= GemmaSteps.numbers(said.text)) best else said.text.ifBlank { "(no answer from the on-device model)" })
                 val name = raw?.first ?: said.names[0]; val a = JSONObject((raw?.second ?: said.args[0]) as Map<*, *>)
                 logStep("calls $name", a.toString())
                 if (name == "finish") {
                     val answer = a.optString("answer").ifBlank { soFar() }
                     if (best.isBlank() || GemmaSteps.numbers(answer) > GemmaSteps.numbers(best)) best = answer
-                    val more = GemmaSteps.missing(goal, best)
-                    if (more == null || sentBack >= 2) return reply(best)
+                    val more = GemmaSteps.moreKinds(goal, placesFound.values.count { !GemmaSteps.ownSite(it.website) }, placeKinds.size) ?: if (anyLead()) null else GemmaSteps.missing(goal, best)
+                    if (more == null || sentBack >= 2) return if (anyLead()) leads() else reply(best)
                     // Twice at most: a number that is nowhere stays "not found".
                     sentBack++; crumb("thinking: the answer lacks what was asked, looking further")
                     said = if (chat.tokens() + GemmaSteps.ANSWER * 2 > GemmaSteps.WINDOW) {
                         gemmaChat = null; chat.close(); chat = engine.chat(GemmaSteps.SYSTEM, tools, GemmaSteps.ANSWER); gemmaChat = chat
-                        chat.say(GemmaSteps.restart(goal, read + "Your answer so far:\n$best\n\n$more", GemmaSteps.WINDOW - GemmaSteps.ANSWER * 2 - GemmaSteps.tokensOf(GemmaSteps.SYSTEM) * 2))
+                        chat.say(GemmaSteps.restart(task, read + "Your answer so far:\n$best\n\n$more", GemmaSteps.WINDOW - GemmaSteps.ANSWER * 2 - GemmaSteps.tokensOf(GemmaSteps.SYSTEM) * 2))
                     } else if (raw != null) chat.say(more) else chat.toolResult(name, more)
                     return@repeat
                 }
                 host.pushToolCall(name, a.toString())
                 val key = "$name $a"
                 val res = if (name !in setOf("scroll", "look") && key in done) {
-                    if (++again >= 3) return if (best.isNotBlank()) reply(best) else "I kept repeating the same step ($name), so I stopped.\n\n" + soFar()
+                    if (++again >= 3) return if (anyLead()) leads() else if (best.isNotBlank()) reply(best) else "I kept repeating the same step ($name), so I stopped.\n\n" + soFar()
                     GemmaSteps.AGAIN
                 } else try { gemmaTool(name, a) } catch (e: Exception) { "$name failed: ${e.message}".take(300) }
                 // A click or a typed word changes the page, so the same read afterwards is a new one.
@@ -2197,19 +2200,47 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
                 done.add(key)
                 host.pushToolResult(name, res.take(400)); logStep("got from $name (${res.length} characters)", res)
                 if (localStop) return stopped()
-                if (res != GemmaSteps.AGAIN && (name == "google" || name == "read_page" || name == "look")) read.add(res)
+                if (res != GemmaSteps.AGAIN && (name == "google" || name == "read_page" || name == "look" || name == "find_businesses")) read.add(res)
                 crumb("thinking after $name (${chat.tokens()} tokens so far)")
                 said = if (chat.tokens() + GemmaSteps.tokensOf(res) + GemmaSteps.ANSWER > GemmaSteps.WINDOW) {
                     gemmaChat = null; chat.close(); chat = engine.chat(GemmaSteps.SYSTEM, tools, GemmaSteps.ANSWER); gemmaChat = chat
-                    chat.say(GemmaSteps.restart(goal, read, GemmaSteps.WINDOW - GemmaSteps.ANSWER * 2 - GemmaSteps.tokensOf(GemmaSteps.SYSTEM) * 2))
+                    chat.say(GemmaSteps.restart(task, read, GemmaSteps.WINDOW - GemmaSteps.ANSWER * 2 - GemmaSteps.tokensOf(GemmaSteps.SYSTEM) * 2))
                 } else chat.toolResult(name, res)
             }
-            return if (best.isNotBlank()) reply(best) else "I stopped after ${GemmaSteps.MAX_TURNS} steps without finishing.\n\n" + soFar()
+            return if (anyLead()) leads() else if (best.isNotBlank()) reply(best) else "I stopped after ${GemmaSteps.MAX_TURNS} steps without finishing.\n\n" + soFar()
         } catch (e: Exception) { if (localStop) return stopped() else throw e }
         finally { gemmaChat = null; try { chat.close() } catch (e: Exception) {} }
     }
 
+    private val placesFound = LinkedHashMap<String, GemmaSteps.Place>(); private val placeKinds = LinkedHashSet<String>(); @Volatile private var noSiteJob = false
+
+    /** find_businesses: Google's business list for each kind, two pages a kind, read by gb.js places(). */
+    private fun gemmaPlaces(a: JSONObject): String {
+        val town = a.optString("town").trim(); val kinds = GemmaSteps.kinds(a.optString("what"))
+        if (town.isBlank() || kinds.isEmpty()) return "find_businesses needs what and town."
+        val here = LinkedHashMap<String, GemmaSteps.Place>()
+        for (kind in kinds) {
+            placeKinds.add(kind.lowercase())
+            for (start in listOf(0, 10)) {
+                if (localStop) return "stopped"
+                navigate(GemmaSteps.placesUrl(kind, town, a.optString("country"), start) { java.net.URLEncoder.encode(it, "UTF-8") }); waitSettle(6000)
+                if (Regex("/sorry/|consent\\.google\\.|accounts\\.google\\.").containsMatchIn(currentUrl())) return if (here.isEmpty()) "Google asks the owner to confirm something on this phone before it shows its list. Call finish and say so." else GemmaSteps.placesText(kinds, town, here.values.toList(), noSiteJob)
+                val rows = try { JSONArray(jsText(evalGb("JSON.stringify(window.__gb.places())"))) } catch (e: Exception) { JSONArray() }
+                val before = here.size
+                for (i in 0 until rows.length()) {
+                    val o = rows.optJSONObject(i) ?: continue; fun s(k: String) = if (o.isNull(k)) "" else o.optString(k).trim()
+                    val p = GemmaSteps.Place(s("name"), s("category"), s("address"), s("phone"), s("website"), s("rating"), o.optInt("ratingsCount", 0))
+                    if (p.name.isNotBlank()) { val key = p.name.lowercase() + "|" + p.phone.filter { it.isDigit() }.takeLast(9); here.putIfAbsent(key, p); placesFound.putIfAbsent(key, p) }
+                }
+                vm.log("· model list of Google Maps: $kind in $town, page ${start / 10 + 1}: ${rows.length()} businesses")
+                if (rows.length() < 8 || here.size == before) break
+            }
+        }
+        return GemmaSteps.placesText(kinds, town, here.values.toList(), noSiteJob || a.optString("only_without_website") == "true")
+    }
+
     private fun gemmaTool(name: String, a: JSONObject): String = when (name) {
+        "find_businesses" -> gemmaPlaces(a)
         "google" -> studentGoogle(a.optString("query")).content.orEmpty()
         "read_page" -> {
             val url = a.optString("url").trim(); if (url.isNotBlank() && url != lastUrl) navigate(url)

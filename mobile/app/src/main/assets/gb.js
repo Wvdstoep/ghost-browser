@@ -303,6 +303,61 @@
      * page titles a result with <h3>, the mobile page with role=heading; the link is often Google's opaque /goto
      * wrapper, returned as `via` for the app to resolve, with the site Google prints under the title as `site`.
      * Same rules as the hub's src/sites/google.js. */
+    /* Google's business list (the Places tab), one row a business. The body IS readPlacesList of src/sites/maps.js, word for
+     * word (phone-places.test.js compares them): change it there and copy it here. */
+    places: function () {
+  const ROUTE = /^(route|directions|routebeschrijving|wegbeschrijving|trasa|dojazd|itinéraire|itinerario|route berechnen)$/i;
+  const NOISE = /^(alles bekijken|see all|view all|zobacz wszystko|\d+:\d\d|\t|)$/i;
+  const clean = (t) => String(t || '').replace(/[⁦-⁩‎‏‪-‮]/g, '').replace(/\s+/g, ' ').trim();
+  const text = (a) => clean(a.textContent || a.getAttribute('aria-label') || '');
+  const routes = [...document.querySelectorAll('a')].filter((a) => ROUTE.test(text(a)) && a.getClientRects().length);
+  const countRoutes = (el) => routes.filter((r) => el.contains(r)).length;
+  const out = [];
+  for (const r of routes) {
+    let blk = r.parentElement;
+    while (blk && blk.parentElement && blk.parentElement !== document.body && countRoutes(blk.parentElement) === 1) blk = blk.parentElement;
+    if (!blk) continue;
+    const links = [...blk.querySelectorAll('a')];
+    const raw = String(blk.innerText || '').split('\n').map(clean);
+    if (raw.some((l) => /^(gesponsord|sponsored|sponsorowane|anzeige|annonce)$/i.test(l)) || links.some((a) => /\/aclk\?/.test(a.getAttribute('href') || ''))) continue;
+    let lines = raw.filter((l) => !NOISE.test(l));
+    // One place on the page: nothing marks where its block ends, so it is the whole page, menu included ("AI Mode" was
+    // read as a plumber's name, 2026-12-31). The name stands right above the rating, or above the category without one.
+    if (routes.length === 1) {
+      const cat = lines.findIndex((l) => /^·\s*\S/.test(l) || /^\d[.,]\d\s*\(\d[\d.,]*\)\s*·/.test(l));
+      const stars = lines.findIndex((l) => /^\d[.,]\d(\s|\(|$)/.test(l));
+      const at = stars > 0 && stars < cat ? stars : cat;
+      if (at > 0) lines = lines.slice(at - 1);
+    }
+    const name = lines[0] || '';
+    if (!name || /^\d/.test(name)) continue;
+    const joined = lines.join('\n');
+    const rating = (joined.match(/(?:^|\n)(\d[.,]\d)(?=\s*(?:\(|\n|$))/) || [])[1];
+    const count = (joined.match(/\((\d[\d.,\s]*)\)/) || [])[1];
+    const catLine = lines.find((l) => /^·\s*\S/.test(l) || /^\d[.,]\d\s*\(\d[\d.,]*\)\s*·/.test(l)) || '';
+    const category = clean(catLine.split('·').pop());
+    const years = (joined.match(/(\d+)\+?\s*(?:jaar actief|years in business|lat w branży|lat działalności)/i) || [])[1];
+    const HOURS = /(open|gesloten|closed|closes|otwarte|zamknięte|sluit|opens)/i;
+    const status = lines.slice(1).find((l) => HOURS.test(l)) || '';
+    const call = blk.querySelector('[data-phone-number]');   // the Call button of the phone layout
+    const phone = (status.match(/·\s*(\+?\d[\d\s-]{7,}\d)\s*$/) || [])[1] || '';
+    // The street stands after the hours ("Open · Closes 4 pm · Struga 15"), or alone under the category when there are no hours.
+    const last = clean(status.split('·').pop()), under = status ? '' : (lines[lines.indexOf(catLine) + 1] || '');
+    const street = [status.includes('·') ? last : '', catLine ? under : ''].find((t) => /\p{L}{3}/u.test(t) && !HOURS.test(t) && !/^\+?[\d\s-]+$/.test(t) && !/\d\+? ?(jaar|years?|lat)\b|^(call|bellen|zadzwoń|website|share|delen)$|[:"“]/i.test(t)) || '';
+    const href = (re) => { const a = links.find((x) => re.test(text(x))); return a ? a.href : ''; };
+    const wa = links.find((a) => /wa\.me\//.test(a.href));
+    const sms = links.find((a) => /^sms:/.test(a.getAttribute('href') || ''));
+    out.push({
+      name, category, address: street, rating: rating ? Number(rating.replace(',', '.')) : null,
+      ratingsCount: count ? Number(count.replace(/[.,\s]/g, '')) : null, yearsActive: years ? Number(years) : null,
+      phone: phone || (sms ? sms.getAttribute('href').slice(4) : '') || (wa ? '+' + (wa.href.match(/wa\.me\/(\d+)/) || [])[1] : '') || (call && call.getAttribute('data-phone-number')) || '',
+      website: href(/^(website|witryna|site web|webseite)$/i),
+      booking: href(/^(online boeken|afspraak maken|book online|boek online|book|zarezerwuj|umów wizytę|reserveren|reserve a table)$/i),
+      whatsapp: !!wa, mapsUrl: r.href,
+    });
+  }
+  return out;
+    },
     google: function () {
       var out = [], seen = {}, txt = function (n) { return String((n && (n.innerText || n.textContent)) || ''); };
       var isG = function (h) { return /^https?:\/\/([a-z0-9-]+\.)*google\.[a-z.]+\//i.test(h); };
