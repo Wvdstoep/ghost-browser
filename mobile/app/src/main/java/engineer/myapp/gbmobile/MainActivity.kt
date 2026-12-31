@@ -206,6 +206,9 @@ class MainActivity : AppCompatActivity(), Agent.DeviceBrowser, GbServer.Browser 
         setContentView(b.root)
         live = this
         startLogShipper()
+        // Any crash is kept on the phone and logged on the next start (CrashLog).
+        CrashLog.install(this)
+        CrashLog.take(this).forEach { vm.log("! $it") }
         // The last run died inside the on-device model: say why and where, once (LlmCrashReport).
         LlmCrashReport.takeReport(this)?.let { report ->
             // Line by line: the hub keeps a line up to 2,000 characters, and the system-log part must arrive whole.

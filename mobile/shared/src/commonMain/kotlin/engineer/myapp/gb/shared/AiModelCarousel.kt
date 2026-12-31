@@ -1,14 +1,18 @@
 package engineer.myapp.gb.shared
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,7 +49,6 @@ class LocalModelActions(
  * One card per choice: the phone's own model first, then every provider of the platform's settings page, each with its key, its
  * model list and its own save. Saving proves the model answers first; a key stays with the provider it belongs to.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AiModelCarousel(ui: AiModelUi, act: AiModelActions, connected: Boolean, local: LocalModelUi? = null, phone: LocalModelActions? = null) {
     val cs = MaterialTheme.colorScheme
@@ -53,7 +56,10 @@ fun AiModelCarousel(ui: AiModelUi, act: AiModelActions, connected: Boolean, loca
     val hasPhone = local != null && phone != null
     val ids = remember(hasPhone) { (if (hasPhone) listOf(AiProviders.PHONE) else emptyList()) + AiProviders.ALL.map { it.id } }
     val active = AiProviders.active(info, hasPhone && local!!.useLocal.value)
-    val pager = rememberPagerState { ids.size }
+    val row = rememberLazyListState()
+    val current by remember(ids) { derivedStateOf { row.nearest() } }
+    val snap = remember(row) { SnapToCard(row) }
+    LaunchedEffect(row) { row.interactionSource.interactions.collect { if (it is DragInteraction.Start) snap.from = row.nearest() } }
     val scope = rememberCoroutineScope()
     // What is typed on a card stays there while other cards are looked at; it is never written to disk here.
     val keys = remember { mutableStateMapOf<String, String>() }
@@ -61,7 +67,7 @@ fun AiModelCarousel(ui: AiModelUi, act: AiModelActions, connected: Boolean, loca
     val hosts = remember { mutableStateMapOf<String, String>() }
     // Open on the card in use, once: the settings arrive after the first frame.
     var placed by remember { mutableStateOf(false) }
-    LaunchedEffect(active) { if (!placed && active.isNotBlank()) { placed = true; pager.scrollToPage(ids.indexOf(active).coerceAtLeast(0)) } }
+    LaunchedEffect(active) { if (!placed && active.isNotBlank()) { placed = true; row.scrollToItem(ids.indexOf(active).coerceAtLeast(0)) } }
 
     Column(Modifier.fillMaxWidth()) {
         val now = when (active) {
@@ -71,26 +77,66 @@ fun AiModelCarousel(ui: AiModelUi, act: AiModelActions, connected: Boolean, loca
         }
         Text(now, color = if (active.isBlank()) cs.onSurfaceVariant else cs.secondary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }, enabled = pager.currentPage > 0) { Icon(Icons.Default.ChevronLeft, "Previous choice") }
+            IconButton(onClick = { scope.launch { row.animateScrollToItem((current - 1).coerceAtLeast(0)) } }, enabled = current > 0) { Icon(Icons.Default.ChevronLeft, "Previous choice") }
             ids.forEachIndexed { i, id ->
-                val here = i == pager.currentPage
+                val here = i == current
                 Box(Modifier.padding(horizontal = 3.dp).height(7.dp).width(if (here) 18.dp else 7.dp).clip(CircleShape)
-                    .background(if (here) Brand else if (id == active) Brand.copy(alpha = 0.45f) else cs.outline).clickable { scope.launch { pager.animateScrollToPage(i) } })
+                    .background(if (here) Brand else if (id == active) Brand.copy(alpha = 0.45f) else cs.outline).clickable { scope.launch { row.animateScrollToItem(i) } })
             }
-            IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }, enabled = pager.currentPage < ids.size - 1) { Icon(Icons.Default.ChevronRight, "Next choice") }
+            IconButton(onClick = { scope.launch { row.animateScrollToItem((current + 1).coerceAtMost(ids.size - 1)) } }, enabled = current < ids.size - 1) { Icon(Icons.Default.ChevronRight, "Next choice") }
         }
         Spacer(Modifier.height(4.dp))
-        HorizontalPager(pager, contentPadding = PaddingValues(end = 28.dp), pageSpacing = 10.dp, verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) { page ->
-            val id = ids[page]; val on = id == active
-            Surface(color = if (on) Brand.copy(alpha = 0.08f) else cs.surfaceVariant.copy(alpha = 0.45f), shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(if (on) 1.5.dp else 1.dp, if (on) Brand else cs.outline.copy(alpha = 0.6f)), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    if (id == AiProviders.PHONE) PhoneCard(on, local!!, phone!!)
-                    else ProviderCard(AiProviders.ALL.first { it.id == id }, on, connected, ui, act, keys, models, hosts)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val card = maxWidth - 28.dp   // the next card peeks in from the right
+            LazyRow(state = row, flingBehavior = snap, contentPadding = PaddingValues(end = 28.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
+                items(ids, key = { it }) { id ->
+                    val on = id == active
+                    Surface(color = if (on) Brand.copy(alpha = 0.08f) else cs.surfaceVariant.copy(alpha = 0.45f), shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(if (on) 1.5.dp else 1.dp, if (on) Brand else cs.outline.copy(alpha = 0.6f)), modifier = Modifier.width(card)) {
+                        Column(Modifier.padding(16.dp)) {
+                            if (id == AiProviders.PHONE) PhoneCard(on, local!!, phone!!)
+                            else ProviderCard(AiProviders.ALL.first { it.id == id }, on, connected, ui, act, keys, models, hosts)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** The card nearest to the left edge. */
+private fun LazyListState.nearest(): Int {
+    val first = layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstVisibleItemIndex } ?: return firstVisibleItemIndex
+    return if (firstVisibleItemScrollOffset > first.size / 2) firstVisibleItemIndex + 1 else firstVisibleItemIndex
+}
+
+/**
+ * A swipe always ends on a card: a flick, or a drag over a fifth of a card, goes one further; less returns to the card it began
+ * on. Not foundation's HorizontalPager: this module is
+ * compiled against Compose 1.6 and the phone runs 1.7, where that call no longer exists; app 1.45 and 1.46 crashed on opening
+ * this section (2026-12-31). SharedLinksTest checks every such call now.
+ */
+private class SnapToCard(private val state: LazyListState) : FlingBehavior {
+    /** The card the finger went down on. */
+    var from = 0
+
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        val first = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex } ?: return 0f
+        val off = state.firstVisibleItemScrollOffset; val step = first.size + state.layoutInfo.mainAxisItemSpacing
+        val moved = (state.firstVisibleItemIndex - from) * step + off
+        val forward = snapsForward(initialVelocity, moved, step)
+        var done = 0f
+        animate(0f, if (forward) (step - off).toFloat() else -off.toFloat()) { v, _ -> scrollBy(v - done); done = v }
+        return 0f
+    }
+}
+
+/** Whether the row goes on to the card right of its left edge ([moved]: how far it was dragged from the card it began on). */
+internal fun snapsForward(velocity: Float, moved: Int, step: Int): Boolean = when {
+    velocity > 400f -> true
+    velocity < -400f -> false
+    moved > step / 5 -> true
+    else -> moved < 0 && moved > -step / 5
 }
 
 @Composable
