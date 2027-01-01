@@ -17,12 +17,14 @@ const watch = read('ops/host/bin/node-pressure-watch.sh');
 describe('deploy.sh builds through dk', () => {
   it('every Docker command of a build goes through dk; only dk and the containerd import call this server\'s docker', () => {
     const lines = deploy.split('\n').filter((l) => /sudo (env DOCKER_HOST=\S+ )?docker /.test(l));
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(4);
     expect(lines[0]).toMatch(/^\s+if \[ "\$BUILD_DOCKER_HOST" != local \]; then sudo env DOCKER_HOST="\$BUILD_DOCKER_HOST" docker "\$@"; else sudo docker "\$@"; fi$/);
     // the import pulls what the build pushed onto THIS server and saves it here: a VM's newer Docker saved a format
     // this containerd refused ("ctr: unrecognized image format", pipeline 2901)
     expect(lines[1]).toMatch(/sudo docker pull -q "\$image"/);
-    expect(lines[2]).toMatch(/if sudo docker save "\$image" \| node/);
+    // only asks which image the name holds: one that is already in the node gets a second name, not a second copy
+    expect(lines[2]).toMatch(/id=\$\(sudo docker image inspect -f '\{\{\.Id\}\}' "\$image"/);
+    expect(lines[3]).toMatch(/if sudo docker save "\$image" \| node/);
     expect((deploy.match(/\bdk (build|buildx|push|tag|run|save|inspect|image|builder|rm|exec|logs|container) /g) || []).length).toBeGreaterThan(30);
   });
   it('rents the VM only in the pipeline, and builds here when it cannot be had', () => {
